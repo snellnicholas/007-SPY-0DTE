@@ -46,6 +46,23 @@ st.markdown("""
         display: inline-block;
         margin-right: 20px;
     }
+    .price-card {
+        background-color: #1a1f2e;
+        border-radius: 12px;
+        padding: 20px;
+        margin: 10px 0 20px 0;
+        text-align: center;
+    }
+    .big-price {
+        font-size: 3rem;
+        font-weight: 700;
+        margin: 0;
+    }
+    .price-change {
+        font-size: 1.3rem;
+        font-weight: 600;
+        margin-top: 4px;
+    }
     .catalyst-alert {
         background-color: #2a1a1a;
         border-left: 4px solid #ffaa00;
@@ -110,11 +127,10 @@ ticker_html += '</div>'
 
 st.markdown(ticker_html, unsafe_allow_html=True)
 
-# Main app ticker dropdown
+# Main ticker selection
 main_ticker = st.selectbox("Select Ticker for Levels", ["SPY", "QQQ", "IWM", "XSP"], index=0)
 
-st.title(f"{main_ticker} 0DTE Key Levels")
-
+# Fetch main data
 @st.cache_data(ttl=30)
 def fetch_data(symbol):
     data = yf.download(symbol, period="1d", interval="5m", progress=False, prepost=False)
@@ -127,6 +143,32 @@ if data.empty:
     st.error("Failed to fetch data.")
     st.stop()
 
+# Calculate daily change for the main ticker
+try:
+    main_info = yf.Ticker(main_ticker).fast_info
+    current_price = main_info.last_price
+    prev_close = main_info.previous_close
+    day_change = current_price - prev_close
+    day_pct = (day_change / prev_close * 100) if prev_close else 0
+except:
+    current_price = data['Close'].iloc[-1]
+    prev_close = data['Open'].iloc[0]
+    day_change = current_price - prev_close
+    day_pct = (day_change / prev_close * 100) if prev_close else 0
+
+change_color = "#00ff88" if day_change >= 0 else "#ff4444"
+change_sign = "+" if day_change >= 0 else ""
+arrow = "▲" if day_change >= 0 else "▼"
+
+# Big price card
+st.markdown(f"""
+<div class="price-card">
+    <div class="big-price">${current_price:.2f}</div>
+    <div class="price-change" style="color:{change_color};">{change_sign}{day_change:.2f} ({change_sign}{day_pct:.2f}%) {arrow} today</div>
+</div>
+""", unsafe_allow_html=True)
+
+# Indicators and levels
 data['EMA_Fast'] = data['Close'].ewm(span=9, adjust=False).mean()
 data['EMA_Slow'] = data['Close'].ewm(span=21, adjust=False).mean()
 typical = (data['High'] + data['Low'] + data['Close']) / 3
