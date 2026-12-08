@@ -16,7 +16,7 @@ st.markdown("""
         top: 10%;
         right: 2%;
         width: 320px;
-        opacity: 0.07;
+        opacity: 0.15;
         pointer-events: none;
         z-index: -1;
     }
@@ -25,7 +25,7 @@ st.markdown("""
         bottom: 5%;
         left: 2%;
         width: 320px;
-        opacity: 0.07;
+        opacity: 0.15;
         pointer-events: none;
         z-index: -1;
     }
@@ -100,8 +100,8 @@ st.markdown("""
 """, unsafe_allow_html=True)
 
 # Watermarks
-st.markdown('<img src="grok_1796742854991.jpg" class="watermark-bull">', unsafe_allow_html=True)
-st.markdown('<img src="grok_1796742858615.jpg" class="watermark-bear">', unsafe_allow_html=True)
+st.markdown('<img src="https://raw.githubusercontent.com/snellnicholas/007-SPY-0DTE/main/grok_1796742854991.jpg" class="watermark-bull">', unsafe_allow_html=True)
+st.markdown('<img src="https://raw.githubusercontent.com/snellnicholas/007-SPY-0DTE/main/grok_1796742858615.jpg" class="watermark-bear">', unsafe_allow_html=True)
 
 # Custom header
 st.markdown("""
