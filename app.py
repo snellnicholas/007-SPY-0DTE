@@ -24,6 +24,13 @@ st.markdown("""
         display: inline-block;
         margin-right: 20px;
     }
+    .catalyst-alert {
+        background-color: #2a1a1a;
+        border-left: 4px solid #ffaa00;
+        padding: 8px 12px;
+        margin: 6px 0;
+        border-radius: 4px;
+    }
 </style>
 """, unsafe_allow_html=True)
 
@@ -61,7 +68,6 @@ def get_ticker_data(symbols):
 
 ticker_data = get_ticker_data(ticker_map)
 
-# Build ticker bar HTML
 ticker_html = '<div class="ticker-bar">'
 for name, data in ticker_data.items():
     if data["price"] is None:
@@ -143,5 +149,35 @@ st.markdown(f"""
 - **Strong Bearish Setup:** Price holding below VWAP and both EMAs.
 - **Risk Management:** 0DTE decays fast. Use tight stops just beyond the entry zone.
 """)
+
+# News / Catalysts section
+st.subheader("Recent News & Catalysts")
+
+catalyst_keywords = ["fed", "rate", "inflation", "cpi", "war", "geopolitical", "earnings", "guidance", "jobs", "unemployment", "recession", "stimulus"]
+
+@st.cache_data(ttl=300)
+def get_news(symbol):
+    try:
+        news = yf.Ticker(symbol).news
+        return news[:8] if news else []
+    except:
+        return []
+
+news_items = get_news(main_ticker)
+
+if news_items:
+    for item in news_items:
+        title = item.get("title", "No title")
+        publisher = item.get("publisher", "")
+        link = item.get("link", "#")
+        title_lower = title.lower()
+        is_catalyst = any(kw in title_lower for kw in catalyst_keywords)
+        
+        if is_catalyst:
+            st.markdown(f'<div class="catalyst-alert"><strong>⚠️ {title}</strong><br><small>{publisher}</small></div>', unsafe_allow_html=True)
+        else:
+            st.markdown(f"- [{title}]({link}) — {publisher}")
+else:
+    st.info("No recent news available for this ticker.")
 
 st.caption(f"Last update: {data.index[-1]} | Auto-refreshes every 60 seconds | Not financial advice.")
