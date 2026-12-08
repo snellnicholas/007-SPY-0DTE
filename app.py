@@ -3,7 +3,7 @@ import yfinance as yf
 import pandas as pd
 from streamlit_autorefresh import st_autorefresh
 
-st.set_page_config(page_title="SPY 0DTE Levels", layout="wide")
+st.set_page_config(page_title="0DTE Key Levels", layout="wide")
 
 st_autorefresh(interval=60000, key="datarefresh")
 
@@ -14,16 +14,19 @@ st.markdown("""
 </style>
 """, unsafe_allow_html=True)
 
-st.title("SPY 0DTE Key Levels")
+# Ticker dropdown
+ticker = st.selectbox("Select Ticker", ["SPY", "QQQ", "IWM", "XSP"], index=0)
+
+st.title(f"{ticker} 0DTE Key Levels")
 
 @st.cache_data(ttl=30)
-def fetch_data():
-    data = yf.download("SPY", period="1d", interval="5m", progress=False, prepost=False)
+def fetch_data(symbol):
+    data = yf.download(symbol, period="1d", interval="5m", progress=False, prepost=False)
     if isinstance(data.columns, pd.MultiIndex):
         data.columns = data.columns.get_level_values(0)
     return data.dropna()
 
-data = fetch_data()
+data = fetch_data(ticker)
 if data.empty:
     st.error("Failed to fetch data.")
     st.stop()
