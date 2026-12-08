@@ -11,13 +11,73 @@ st.markdown("""
 <style>
     .stApp { background-color: #0e1117; color: #fafafa; }
     h1, h2, h3, p, .stMarkdown { color: #fafafa !important; }
+    .ticker-bar {
+        background-color: #1a1a1a;
+        padding: 8px 12px;
+        border-radius: 8px;
+        margin-bottom: 15px;
+        overflow-x: auto;
+        white-space: nowrap;
+        font-size: 14px;
+    }
+    .ticker-item {
+        display: inline-block;
+        margin-right: 20px;
+    }
 </style>
 """, unsafe_allow_html=True)
 
-# Ticker dropdown
-ticker = st.selectbox("Select Ticker", ["SPY", "QQQ", "IWM", "XSP"], index=0)
+# Ticker bar assets
+ticker_map = {
+    "Bitcoin": "BTC-USD",
+    "Nvidia": "NVDA",
+    "Tesla": "TSLA",
+    "J&J": "JNJ",
+    "BP": "BP",
+    "SpaceX": "SPCX",
+    "Anthropic": "ANT",
+    "John Deere": "DE",
+    "Apple": "AAPL",
+    "Google": "GOOGL",
+    "Microsoft": "MSFT",
+    "Toyota": "TM"
+}
 
-st.title(f"{ticker} 0DTE Key Levels")
+@st.cache_data(ttl=60)
+def get_ticker_data(symbols):
+    results = {}
+    for name, symbol in symbols.items():
+        try:
+            ticker = yf.Ticker(symbol)
+            info = ticker.fast_info
+            price = info.last_price
+            prev = info.previous_close
+            change = price - prev if prev else 0
+            pct = (change / prev * 100) if prev else 0
+            results[name] = {"price": price, "change": change, "pct": pct, "symbol": symbol}
+        except:
+            results[name] = {"price": None, "change": 0, "pct": 0, "symbol": symbol}
+    return results
+
+ticker_data = get_ticker_data(ticker_map)
+
+# Build ticker bar HTML
+ticker_html = '<div class="ticker-bar">'
+for name, data in ticker_data.items():
+    if data["price"] is None:
+        ticker_html += f'<span class="ticker-item">{name}: N/A</span>'
+        continue
+    color = "#00ff88" if data["change"] >= 0 else "#ff4444"
+    sign = "+" if data["change"] >= 0 else ""
+    ticker_html += f'<span class="ticker-item" style="color:{color};">{name}: ${data["price"]:.2f} ({sign}{data["pct"]:.2f}%)</span>'
+ticker_html += '</div>'
+
+st.markdown(ticker_html, unsafe_allow_html=True)
+
+# Main app ticker dropdown
+main_ticker = st.selectbox("Select Ticker for Levels", ["SPY", "QQQ", "IWM", "XSP"], index=0)
+
+st.title(f"{main_ticker} 0DTE Key Levels")
 
 @st.cache_data(ttl=30)
 def fetch_data(symbol):
@@ -26,7 +86,7 @@ def fetch_data(symbol):
         data.columns = data.columns.get_level_values(0)
     return data.dropna()
 
-data = fetch_data(ticker)
+data = fetch_data(main_ticker)
 if data.empty:
     st.error("Failed to fetch data.")
     st.stop()
@@ -71,7 +131,6 @@ levels.append({"Level": "EMA 21", "Price": f"${last_ema_slow:.2f}", "Type": "Dyn
 
 st.dataframe(pd.DataFrame(levels), use_container_width=True)
 
-# Suggested entry prices
 bullish_entry = min(last_vwap, last_ema_fast, pdl if pdl else last_vwap)
 bearish_entry = max(last_vwap, last_ema_fast, pdh if pdh else last_vwap)
 
