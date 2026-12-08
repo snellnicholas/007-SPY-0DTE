@@ -33,18 +33,26 @@ st.markdown("""
         margin-top: 4px;
         margin-bottom: 0;
     }
-    .ticker-bar {
+    .ticker-wrapper {
+        overflow: hidden;
         background-color: #1a1a1a;
-        padding: 8px 12px;
         border-radius: 8px;
         margin: 12px 0 15px 0;
-        overflow-x: auto;
+        padding: 8px 0;
+    }
+    .ticker-bar {
+        display: inline-block;
         white-space: nowrap;
+        animation: scroll 40s linear infinite;
         font-size: 14px;
     }
     .ticker-item {
         display: inline-block;
-        margin-right: 20px;
+        margin-right: 30px;
+    }
+    @keyframes scroll {
+        0% { transform: translateX(0); }
+        100% { transform: translateX(-50%); }
     }
     .price-card {
         background-color: #1a1f2e;
@@ -81,20 +89,18 @@ st.markdown("""
 </div>
 """, unsafe_allow_html=True)
 
-# Ticker bar assets
+# Top 10 SPY holdings
 ticker_map = {
-    "Bitcoin": "BTC-USD",
-    "Nvidia": "NVDA",
-    "Tesla": "TSLA",
-    "J&J": "JNJ",
-    "BP": "BP",
-    "SpaceX": "SPCX",
-    "Anthropic": "ANT",
-    "John Deere": "DE",
     "Apple": "AAPL",
-    "Google": "GOOGL",
     "Microsoft": "MSFT",
-    "Toyota": "TM"
+    "Nvidia": "NVDA",
+    "Amazon": "AMZN",
+    "Meta": "META",
+    "Google": "GOOGL",
+    "Berkshire": "BRK-B",
+    "Broadcom": "AVGO",
+    "JPMorgan": "JPM",
+    "Tesla": "TSLA"
 }
 
 @st.cache_data(ttl=60)
@@ -115,15 +121,21 @@ def get_ticker_data(symbols):
 
 ticker_data = get_ticker_data(ticker_map)
 
-ticker_html = '<div class="ticker-bar">'
+# Build scrolling ticker (duplicated for seamless loop)
+ticker_content = ""
 for name, data in ticker_data.items():
     if data["price"] is None:
-        ticker_html += f'<span class="ticker-item">{name}: N/A</span>'
+        ticker_content += f'<span class="ticker-item">{name}: N/A</span>'
         continue
     color = "#00ff88" if data["change"] >= 0 else "#ff4444"
     sign = "+" if data["change"] >= 0 else ""
-    ticker_html += f'<span class="ticker-item" style="color:{color};">{name}: ${data["price"]:.2f} ({sign}{data["pct"]:.2f}%)</span>'
-ticker_html += '</div>'
+    ticker_content += f'<span class="ticker-item" style="color:{color};">{name}: ${data["price"]:.2f} ({sign}{data["pct"]:.2f}%)</span>'
+
+ticker_html = f'''
+<div class="ticker-wrapper">
+    <div class="ticker-bar">{ticker_content}{ticker_content}</div>
+</div>
+'''
 
 st.markdown(ticker_html, unsafe_allow_html=True)
 
