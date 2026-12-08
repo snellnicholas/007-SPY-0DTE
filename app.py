@@ -190,11 +190,10 @@ bullish = last_close > last_ema_fast > last_ema_slow and last_close > last_vwap
 bias = "BULLISH" if bullish else "BEARISH" if last_close < last_ema_slow else "NEUTRAL"
 bias_color = {"BULLISH": "#00ff88", "BEARISH": "#ff4444", "NEUTRAL": "#ffaa00"}[bias]
 
-col1, col2, col3, col4 = st.columns(4)
-col1.metric("Last Price", f"${last_close:.2f}")
-col2.metric("Bias", bias)
-col3.metric("vs VWAP", "Above" if last_close > last_vwap else "Below")
-col4.metric("EMA Cross", "Fast > Slow" if last_ema_fast > last_ema_slow else "Fast < Slow")
+col1, col2, col3 = st.columns(3)
+col1.metric("Bias", bias)
+col2.metric("vs VWAP", "Above" if last_close > last_vwap else "Below")
+col3.metric("EMA Cross", "Fast > Slow" if last_ema_fast > last_ema_slow else "Fast < Slow")
 
 st.markdown(f"<h2 style='color:{bias_color}; text-align:center;'>Short-term Bias: {bias}</h2>", unsafe_allow_html=True)
 
