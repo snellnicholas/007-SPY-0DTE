@@ -167,10 +167,12 @@ news_items = get_news(main_ticker)
 
 if news_items:
     for item in news_items:
-        title = item.get("title", "No title")
-        publisher = item.get("publisher", "")
-        link = item.get("link", "#")
-        title_lower = title.lower()
+        # Handle different possible structures from yfinance
+        title = item.get("title") or (item.get("content") or {}).get("title") or "No title"
+        publisher = item.get("publisher") or ((item.get("content") or {}).get("provider") or {}).get("displayName", "")
+        link = item.get("link") or ((item.get("content") or {}).get("clickThroughUrl") or {}).get("url", "#")
+        
+        title_lower = str(title).lower()
         is_catalyst = any(kw in title_lower for kw in catalyst_keywords)
         
         if is_catalyst:
