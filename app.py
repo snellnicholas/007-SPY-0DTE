@@ -11,6 +11,24 @@ st.markdown("""
 <style>
     .stApp { background-color: #0e1117; color: #fafafa; }
     h1, h2, h3, p, .stMarkdown { color: #fafafa !important; }
+    .watermark-bull {
+        position: fixed;
+        top: 10%;
+        right: 2%;
+        width: 320px;
+        opacity: 0.07;
+        pointer-events: none;
+        z-index: -1;
+    }
+    .watermark-bear {
+        position: fixed;
+        bottom: 5%;
+        left: 2%;
+        width: 320px;
+        opacity: 0.07;
+        pointer-events: none;
+        z-index: -1;
+    }
     .header-container {
         background: linear-gradient(90deg, #0e1117 0%, #1a1f2e 100%);
         padding: 20px 10px 10px 10px;
@@ -81,6 +99,10 @@ st.markdown("""
 </style>
 """, unsafe_allow_html=True)
 
+# Watermarks
+st.markdown('<img src="bull.png" class="watermark-bull">', unsafe_allow_html=True)
+st.markdown('<img src="bear.png" class="watermark-bear">', unsafe_allow_html=True)
+
 # Custom header
 st.markdown("""
 <div class="header-container">
@@ -121,7 +143,6 @@ def get_ticker_data(symbols):
 
 ticker_data = get_ticker_data(ticker_map)
 
-# Build scrolling ticker (duplicated for seamless loop)
 ticker_content = ""
 for name, data in ticker_data.items():
     if data["price"] is None:
