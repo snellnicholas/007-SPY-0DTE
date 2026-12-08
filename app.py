@@ -11,11 +11,33 @@ st.markdown("""
 <style>
     .stApp { background-color: #0e1117; color: #fafafa; }
     h1, h2, h3, p, .stMarkdown { color: #fafafa !important; }
+    .header-container {
+        background: linear-gradient(90deg, #0e1117 0%, #1a1f2e 100%);
+        padding: 20px 10px 10px 10px;
+        border-bottom: 2px solid #00ff88;
+        margin-bottom: 10px;
+        text-align: center;
+    }
+    .header-title {
+        font-size: 2.2rem;
+        font-weight: 700;
+        margin: 0;
+        letter-spacing: 1px;
+    }
+    .header-title span {
+        color: #00ff88;
+    }
+    .header-tagline {
+        font-size: 0.95rem;
+        color: #aaa;
+        margin-top: 4px;
+        margin-bottom: 0;
+    }
     .ticker-bar {
         background-color: #1a1a1a;
         padding: 8px 12px;
         border-radius: 8px;
-        margin-bottom: 15px;
+        margin: 12px 0 15px 0;
         overflow-x: auto;
         white-space: nowrap;
         font-size: 14px;
@@ -32,6 +54,14 @@ st.markdown("""
         border-radius: 4px;
     }
 </style>
+""", unsafe_allow_html=True)
+
+# Custom header
+st.markdown("""
+<div class="header-container">
+    <div class="header-title">0DTE <span>LEVELS</span></div>
+    <div class="header-tagline">Key Levels • Bias • Entry Zones • Catalysts</div>
+</div>
 """, unsafe_allow_html=True)
 
 # Ticker bar assets
@@ -167,7 +197,6 @@ news_items = get_news(main_ticker)
 
 if news_items:
     for item in news_items:
-        # Handle different possible structures from yfinance
         title = item.get("title") or (item.get("content") or {}).get("title") or "No title"
         publisher = item.get("publisher") or ((item.get("content") or {}).get("provider") or {}).get("displayName", "")
         link = item.get("link") or ((item.get("content") or {}).get("clickThroughUrl") or {}).get("url", "#")
