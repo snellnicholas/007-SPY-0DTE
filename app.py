@@ -11,24 +11,6 @@ st.markdown("""
 <style>
     .stApp { background-color: #0e1117; color: #fafafa; }
     h1, h2, h3, p, .stMarkdown { color: #fafafa !important; }
-    .watermark-bull {
-        position: fixed;
-        top: 10%;
-        right: 2%;
-        width: 320px;
-        opacity: 0.15;
-        pointer-events: none;
-        z-index: -1;
-    }
-    .watermark-bear {
-        position: fixed;
-        bottom: 5%;
-        left: 2%;
-        width: 320px;
-        opacity: 0.15;
-        pointer-events: none;
-        z-index: -1;
-    }
     .header-container {
         background: linear-gradient(90deg, #0e1117 0%, #1a1f2e 100%);
         padding: 20px 10px 10px 10px;
@@ -99,10 +81,6 @@ st.markdown("""
 </style>
 """, unsafe_allow_html=True)
 
-# Watermarks
-st.markdown('<img src="https://raw.githubusercontent.com/snellnicholas/007-SPY-0DTE/main/grok_1796742854991.jpg" class="watermark-bull">', unsafe_allow_html=True)
-st.markdown('<img src="https://raw.githubusercontent.com/snellnicholas/007-SPY-0DTE/main/grok_1796742858615.jpg" class="watermark-bear">', unsafe_allow_html=True)
-
 # Custom header
 st.markdown("""
 <div class="header-container">
@@ -160,8 +138,8 @@ ticker_html = f'''
 
 st.markdown(ticker_html, unsafe_allow_html=True)
 
-# Main ticker selection
-main_ticker = st.selectbox("Select Ticker for Levels", ["SPY", "QQQ", "IWM", "XSP"], index=0)
+# Main ticker selection (STRL added)
+main_ticker = st.selectbox("Select Ticker for Levels", ["SPY", "QQQ", "IWM", "XSP", "STRL"], index=0)
 
 # Fetch main data
 @st.cache_data(ttl=30)
