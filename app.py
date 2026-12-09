@@ -138,8 +138,8 @@ ticker_html = f'''
 
 st.markdown(ticker_html, unsafe_allow_html=True)
 
-# Main ticker selection (STRL added)
-main_ticker = st.selectbox("Select Ticker for Levels", ["SPY", "QQQ", "IWM", "XSP", "STRL"], index=0)
+# Main ticker selection (BTBT added)
+main_ticker = st.selectbox("Select Ticker for Levels", ["SPY", "QQQ", "IWM", "XSP", "STRL", "BTBT"], index=0)
 
 # Fetch main data
 @st.cache_data(ttl=30)
