@@ -1,13 +1,40 @@
+import html
+import math
+import re
+from concurrent.futures import ThreadPoolExecutor
+
+import numpy as np
+import pandas as pd
 import streamlit as st
 import yfinance as yf
-import pandas as pd
 from streamlit_autorefresh import st_autorefresh
-import numpy as np
+
+try:
+    import plotly.graph_objects as go
+except ImportError:  # chart is optional
+    go = None
 
 st.set_page_config(page_title="The Hedge", layout="wide")
 
-st_autorefresh(interval=60000, key="datarefresh")
+# ----------------------------------------------------------------------------
+# Sidebar settings
+# ----------------------------------------------------------------------------
+st.sidebar.header("Settings")
+refresh_s = st.sidebar.slider("Auto-refresh (seconds)", 15, 300, 60, step=15)
+interval = st.sidebar.selectbox("Bar interval", ["1m", "5m", "15m"], index=1)
+or_minutes = st.sidebar.selectbox("Opening range (minutes)", [15, 30, 60], index=1)
+atr_mult = st.sidebar.number_input("ATR band multiple", 0.5, 5.0, 2.0, step=0.5)
+stop_mult = st.sidebar.number_input("Stop distance (x ATR beyond level)", 0.1, 2.0, 0.5, step=0.1)
+risk_dollars = st.sidebar.number_input("Max risk per trade ($)", 10, 100000, 100, step=10)
+opt_delta = st.sidebar.number_input("Option delta (for sizing)", 0.05, 1.0, 0.5, step=0.05)
 
+st_autorefresh(interval=refresh_s * 1000, key="datarefresh")
+
+INTERVAL_MIN = {"1m": 1, "5m": 5, "15m": 15}[interval]
+
+# ----------------------------------------------------------------------------
+# Styling
+# ----------------------------------------------------------------------------
 st.markdown("""
 <style>
     .stApp { background-color: #0e1117; color: #fafafa; }
@@ -19,70 +46,22 @@ st.markdown("""
         margin-bottom: 10px;
         text-align: center;
     }
-    .header-title {
-        font-size: 2.4rem;
-        font-weight: 700;
-        margin: 0;
-        letter-spacing: 1px;
-    }
-    .header-title span {
-        color: #00ff88;
-    }
-    .header-tagline {
-        font-size: 0.95rem;
-        color: #aaa;
-        margin-top: 4px;
-        margin-bottom: 0;
-    }
-    .ticker-wrapper {
-        overflow: hidden;
-        background-color: #1a1a1a;
-        border-radius: 8px;
-        margin: 12px 0 15px 0;
-        padding: 8px 0;
-    }
-    .ticker-bar {
-        display: inline-block;
-        white-space: nowrap;
-        animation: scroll 40s linear infinite;
-        font-size: 14px;
-    }
-    .ticker-item {
-        display: inline-block;
-        margin-right: 30px;
-    }
-    @keyframes scroll {
-        0% { transform: translateX(0); }
-        100% { transform: translateX(-50%); }
-    }
-    .price-card {
-        background-color: #1a1f2e;
-        border-radius: 12px;
-        padding: 20px;
-        margin: 10px 0 20px 0;
-        text-align: center;
-    }
-    .big-price {
-        font-size: 3rem;
-        font-weight: 700;
-        margin: 0;
-    }
-    .price-change {
-        font-size: 1.3rem;
-        font-weight: 600;
-        margin-top: 4px;
-    }
-    .catalyst-alert {
-        background-color: #2a1a1a;
-        border-left: 4px solid #ffaa00;
-        padding: 8px 12px;
-        margin: 6px 0;
-        border-radius: 4px;
-    }
+    .header-title { font-size: 2.4rem; font-weight: 700; margin: 0; letter-spacing: 1px; }
+    .header-title span { color: #00ff88; }
+    .header-tagline { font-size: 0.95rem; color: #aaa; margin-top: 4px; margin-bottom: 0; }
+    .ticker-wrapper { overflow: hidden; background-color: #1a1a1a; border-radius: 8px; margin: 12px 0 15px 0; padding: 8px 0; }
+    .ticker-bar { display: inline-block; white-space: nowrap; animation: scroll 40s linear infinite; font-size: 14px; }
+    .ticker-item { display: inline-block; margin-right: 30px; }
+    @keyframes scroll { 0% { transform: translateX(0); } 100% { transform: translateX(-50%); } }
+    .price-card { background-color: #1a1f2e; border-radius: 12px; padding: 20px; margin: 10px 0 20px 0; text-align: center; }
+    .big-price { font-size: 3rem; font-weight: 700; margin: 0; }
+    .price-change { font-size: 1.3rem; font-weight: 600; margin-top: 4px; }
+    .catalyst-alert { background-color: #2a1a1a; border-left: 4px solid #ffaa00; padding: 8px 12px; margin: 6px 0; border-radius: 4px; }
+    .news-item { margin: 6px 0; }
+    a { color: #00ff88 !important; }
 </style>
 """, unsafe_allow_html=True)
 
-# Custom header
 st.markdown("""
 <div class="header-container">
     <div class="header-title">The <span>Hedge</span></div>
@@ -90,243 +69,469 @@ st.markdown("""
 </div>
 """, unsafe_allow_html=True)
 
-# Top 10 SPY holdings + Bitcoin
-ticker_map = {
-    "Bitcoin": "BTC-USD",
-    "Apple": "AAPL",
-    "Microsoft": "MSFT",
-    "Nvidia": "NVDA",
-    "Amazon": "AMZN",
-    "Meta": "META",
-    "Google": "GOOGL",
-    "Berkshire": "BRK-B",
-    "Broadcom": "AVGO",
-    "JPMorgan": "JPM",
-    "Tesla": "TSLA"
+# ----------------------------------------------------------------------------
+# Data helpers
+# ----------------------------------------------------------------------------
+TICKER_MAP = {
+    "Bitcoin": "BTC-USD", "Apple": "AAPL", "Microsoft": "MSFT", "Nvidia": "NVDA",
+    "Amazon": "AMZN", "Meta": "META", "Google": "GOOGL", "Berkshire": "BRK-B",
+    "Broadcom": "AVGO", "JPMorgan": "JPM", "Tesla": "TSLA",
 }
 
+# Yahoo uses a caret for index symbols
+YF_SYMBOL = {"XSP": "^XSP"}
+
+
+def _fetch_quote(symbol):
+    """Plain function (no Streamlit calls) so it is safe to run in threads."""
+    try:
+        fi = yf.Ticker(symbol).fast_info
+        price, prev = fi.last_price, fi.previous_close
+        if price is None or prev is None or pd.isna(price) or pd.isna(prev):
+            return None
+        return {"price": float(price), "prev": float(prev)}
+    except Exception:
+        return None
+
+
 @st.cache_data(ttl=60)
-def get_ticker_data(symbols):
-    results = {}
-    for name, symbol in symbols.items():
-        try:
-            ticker = yf.Ticker(symbol)
-            info = ticker.fast_info
-            price = info.last_price
-            prev = info.previous_close
-            change = price - prev if prev else 0
-            pct = (change / prev * 100) if prev else 0
-            results[name] = {"price": price, "change": change, "pct": pct, "symbol": symbol}
-        except:
-            results[name] = {"price": None, "change": 0, "pct": 0, "symbol": symbol}
-    return results
+def get_ticker_strip(items):
+    names = [n for n, _ in items]
+    symbols = [s for _, s in items]
+    with ThreadPoolExecutor(max_workers=8) as ex:
+        quotes = list(ex.map(_fetch_quote, symbols))
+    return dict(zip(names, quotes))
 
-ticker_data = get_ticker_data(ticker_map)
 
-ticker_content = ""
-for name, data in ticker_data.items():
-    if data["price"] is None:
-        ticker_content += f'<span class="ticker-item">{name}: N/A</span>'
-        continue
-    color = "#00ff88" if data["change"] >= 0 else "#ff4444"
-    sign = "+" if data["change"] >= 0 else ""
-    ticker_content += f'<span class="ticker-item" style="color:{color};">{name}: ${data["price"]:.2f} ({sign}{data["pct"]:.2f}%)</span>'
+@st.cache_data(ttl=15)
+def get_quote(symbol):
+    return _fetch_quote(symbol)
 
-ticker_html = f'''
-<div class="ticker-wrapper">
-    <div class="ticker-bar">{ticker_content}{ticker_content}</div>
-</div>
-'''
 
-st.markdown(ticker_html, unsafe_allow_html=True)
-
-# Main ticker selection
-main_ticker = st.selectbox("Select Ticker for Levels", ["SPY", "QQQ", "IWM", "XSP", "STRL", "BTBT", "BTC-USD"], index=0)
-
-# Fetch main data
 @st.cache_data(ttl=30)
-def fetch_data(symbol):
-    data = yf.download(symbol, period="1d", interval="5m", progress=False, prepost=False)
-    if isinstance(data.columns, pd.MultiIndex):
-        data.columns = data.columns.get_level_values(0)
-    return data.dropna()
+def fetch_bars(symbol, bar_interval):
+    # 5 days so we always have the previous session for PDH/PDL/fibs and
+    # time-of-day relative volume.
+    df = yf.download(symbol, period="5d", interval=bar_interval,
+                     progress=False, prepost=False, auto_adjust=False)
+    if df is None or df.empty:
+        return pd.DataFrame()
+    if isinstance(df.columns, pd.MultiIndex):
+        df.columns = df.columns.get_level_values(0)
+    return df.dropna(subset=["Open", "High", "Low", "Close"])
 
-data = fetch_data(main_ticker)
-if data.empty:
-    st.error("Failed to fetch data.")
-    st.stop()
 
-# Calculate daily change
-try:
-    main_info = yf.Ticker(main_ticker).fast_info
-    current_price = main_info.last_price
-    prev_close = main_info.previous_close
-    day_change = current_price - prev_close
-    day_pct = (day_change / prev_close * 100) if prev_close else 0
-except:
-    current_price = data['Close'].iloc[-1]
-    prev_close = data['Open'].iloc[0]
-    day_change = current_price - prev_close
-    day_pct = (day_change / prev_close * 100) if prev_close else 0
+@st.cache_data(ttl=120)
+def get_options_snapshot(symbol):
+    try:
+        t = yf.Ticker(symbol)
+        expiries = t.options
+        if not expiries:
+            return None
+        chain = t.option_chain(expiries[0])
+        return {"expiry": expiries[0], "calls": chain.calls, "puts": chain.puts}
+    except Exception:
+        return None
 
-change_color = "#00ff88" if day_change >= 0 else "#ff4444"
-change_sign = "+" if day_change >= 0 else ""
-arrow = "▲" if day_change >= 0 else "▼"
-
-# Big price card
-st.markdown(f"""
-<div class="price-card">
-    <div class="big-price">${current_price:.2f}</div>
-    <div class="price-change" style="color:{change_color};">{change_sign}{day_change:.2f} ({change_sign}{day_pct:.2f}%) {arrow} today</div>
-</div>
-""", unsafe_allow_html=True)
-
-# Core indicators
-data['EMA_Fast'] = data['Close'].ewm(span=9, adjust=False).mean()
-data['EMA_Slow'] = data['Close'].ewm(span=21, adjust=False).mean()
-typical = (data['High'] + data['Low'] + data['Close']) / 3
-data['VWAP'] = (typical * data['Volume']).cumsum() / data['Volume'].cumsum()
-
-# Opening Range (first 30 min)
-or_bars = min(6, len(data))
-or_high = data['High'].iloc[:or_bars].max()
-or_low = data['Low'].iloc[:or_bars].min()
-
-# Relative Volume
-avg_volume = data['Volume'].mean()
-current_volume = data['Volume'].iloc[-1]
-rvol = current_volume / avg_volume if avg_volume > 0 else 1
-
-# Approximate Point of Control
-poc_idx = data['Volume'].idxmax()
-poc_price = data.loc[poc_idx, 'Close']
-
-# Fibonacci from previous day range
-data['Date'] = data.index.date
-daily = data.groupby('Date').agg({'High': 'max', 'Low': 'min'})
-pdh = pdl = None
-if len(daily) > 1:
-    prev = daily.iloc[-2]
-    pdh, pdl = prev['High'], prev['Low']
-    fib_range = pdh - pdl
-    fib_50 = pdh - (fib_range * 0.5)
-    fib_618 = pdh - (fib_range * 0.618)
-else:
-    fib_50 = fib_618 = None
-
-# Simple ATR for Supertrend-style level
-data['TR'] = np.maximum(data['High'] - data['Low'], 
-                        np.maximum(abs(data['High'] - data['Close'].shift(1)), 
-                                   abs(data['Low'] - data['Close'].shift(1))))
-atr = data['TR'].rolling(14).mean().iloc[-1] if len(data) > 14 else data['TR'].mean()
-supertrend_upper = current_price + (atr * 2)
-supertrend_lower = current_price - (atr * 2)
-
-last_close = data['Close'].iloc[-1]
-last_ema_fast = data['EMA_Fast'].iloc[-1]
-last_ema_slow = data['EMA_Slow'].iloc[-1]
-last_vwap = data['VWAP'].iloc[-1]
-
-bullish = last_close > last_ema_fast > last_ema_slow and last_close > last_vwap
-bias = "BULLISH" if bullish else "BEARISH" if last_close < last_ema_slow else "NEUTRAL"
-bias_color = {"BULLISH": "#00ff88", "BEARISH": "#ff4444", "NEUTRAL": "#ffaa00"}[bias]
-
-col1, col2, col3 = st.columns(3)
-col1.metric("Bias", bias)
-col2.metric("vs VWAP", "Above" if last_close > last_vwap else "Below")
-col3.metric("EMA Cross", "Fast > Slow" if last_ema_fast > last_ema_slow else "Fast < Slow")
-
-st.markdown(f"<h2 style='color:{bias_color}; text-align:center;'>Short-term Bias: {bias}</h2>", unsafe_allow_html=True)
-
-st.subheader("Key Levels")
-levels = []
-if pdh:
-    levels.append({"Level": "Previous Day High (PDH)", "Price": f"${pdh:.2f}", "Type": "Resistance"})
-    levels.append({"Level": "Previous Day Low (PDL)", "Price": f"${pdl:.2f}", "Type": "Support"})
-levels.append({"Level": "Opening Range High", "Price": f"${or_high:.2f}", "Type": "Resistance"})
-levels.append({"Level": "Opening Range Low", "Price": f"${or_low:.2f}", "Type": "Support"})
-levels.append({"Level": "VWAP", "Price": f"${last_vwap:.2f}", "Type": "Dynamic"})
-levels.append({"Level": "EMA 9", "Price": f"${last_ema_fast:.2f}", "Type": "Dynamic"})
-levels.append({"Level": "EMA 21", "Price": f"${last_ema_slow:.2f}", "Type": "Dynamic"})
-levels.append({"Level": "Point of Control (POC)", "Price": f"${poc_price:.2f}", "Type": "Volume"})
-if fib_50:
-    levels.append({"Level": "Fib 50%", "Price": f"${fib_50:.2f}", "Type": "Retracement"})
-    levels.append({"Level": "Fib 61.8%", "Price": f"${fib_618:.2f}", "Type": "Retracement"})
-levels.append({"Level": "Supertrend Upper", "Price": f"${supertrend_upper:.2f}", "Type": "ATR"})
-levels.append({"Level": "Supertrend Lower", "Price": f"${supertrend_lower:.2f}", "Type": "ATR"})
-
-st.dataframe(pd.DataFrame(levels), use_container_width=True)
-
-st.metric("Relative Volume", f"{rvol:.2f}x")
-
-# Guidance with fixed RVOL conviction guide
-if main_ticker == "BTC-USD":
-    st.subheader("Bitcoin / Perps Guidance")
-    bullish_entry = min(last_vwap, last_ema_fast, or_low, pdl if pdl else last_vwap)
-    bearish_entry = max(last_vwap, last_ema_fast, or_high, pdh if pdh else last_vwap)
-    st.markdown(f"""
-    - **Bias:** {bias}
-    - **Long / Buy Zone:** Near ${bullish_entry:.2f} (support / VWAP / OR Low / EMA)
-    - **Short / Sell Zone:** Near ${bearish_entry:.2f} (resistance / VWAP / OR High / EMA)
-    - **Strong Long Setup:** Price above VWAP, both EMAs, and OR High
-    - **Strong Short Setup:** Price below VWAP, both EMAs, and OR Low
-    - **Relative Volume:** {rvol:.2f}x average
-    - **RVOL Conviction Guide:**
-      - Below 0.7x = Low conviction (move may fade)
-      - 0.7x – 1.5x = Normal / moderate conviction
-      - Above 1.5x = High conviction (move more likely to continue)
-      - Above 2.0x = Very high conviction
-    - **Perps Note:** Watch funding rates. High positive funding favors shorts on strength.
-    - **Risk Management:** Use tight stops beyond the entry zone.
-    """)
-else:
-    st.subheader("Entry Guidance for 0DTE")
-    bullish_entry = min(last_vwap, last_ema_fast, or_low, pdl if pdl else last_vwap)
-    bearish_entry = max(last_vwap, last_ema_fast, or_high, pdh if pdh else last_vwap)
-    st.markdown(f"""
-    - **Bias:** {bias}
-    - **Bullish Entry Zone:** Near ${bullish_entry:.2f} (support / VWAP / OR Low / EMA)
-    - **Bearish Entry Zone:** Near ${bearish_entry:.2f} (resistance / VWAP / OR High / EMA)
-    - **Strong Bullish Setup:** Price holding above VWAP, both EMAs, and OR High
-    - **Strong Bearish Setup:** Price holding below VWAP, both EMAs, and OR Low
-    - **Relative Volume:** {rvol:.2f}x average
-    - **RVOL Conviction Guide:**
-      - Below 0.7x = Low conviction (move may fade)
-      - 0.7x – 1.5x = Normal / moderate conviction
-      - Above 1.5x = High conviction (move more likely to continue)
-      - Above 2.0x = Very high conviction
-    - **Risk Management:** 0DTE decays fast. Use tight stops just beyond the entry zone.
-    """)
-
-# News / Catalysts section
-st.subheader("Recent News & Catalysts")
-
-catalyst_keywords = ["fed", "rate", "inflation", "cpi", "war", "geopolitical", "earnings", "guidance", "jobs", "unemployment", "recession", "stimulus"]
 
 @st.cache_data(ttl=300)
 def get_news(symbol):
     try:
         news = yf.Ticker(symbol).news
         return news[:8] if news else []
-    except:
+    except Exception:
         return []
 
-news_items = get_news(main_ticker)
 
+# ----------------------------------------------------------------------------
+# Ticker strip
+# ----------------------------------------------------------------------------
+strip = get_ticker_strip(tuple(TICKER_MAP.items()))
+parts = []
+for name, q in strip.items():
+    if not q:
+        parts.append(f'<span class="ticker-item">{html.escape(name)}: N/A</span>')
+        continue
+    chg = q["price"] - q["prev"]
+    pct = chg / q["prev"] * 100 if q["prev"] else 0
+    color = "#00ff88" if chg >= 0 else "#ff4444"
+    sign = "+" if chg >= 0 else ""
+    parts.append(f'<span class="ticker-item" style="color:{color};">{html.escape(name)}: '
+                 f'${q["price"]:.2f} ({sign}{pct:.2f}%)</span>')
+ticker_content = "".join(parts)
+st.markdown(f'<div class="ticker-wrapper"><div class="ticker-bar">{ticker_content}{ticker_content}</div></div>',
+            unsafe_allow_html=True)
+
+# ----------------------------------------------------------------------------
+# Main ticker + data
+# ----------------------------------------------------------------------------
+main_ticker = st.selectbox("Select Ticker for Levels",
+                           ["SPY", "QQQ", "IWM", "XSP", "STRL", "BTBT", "BTC-USD"], index=0)
+yf_symbol = YF_SYMBOL.get(main_ticker, main_ticker)
+is_crypto = yf_symbol.endswith("-USD")
+
+data = fetch_bars(yf_symbol, interval)
+if data.empty:
+    st.error("Failed to fetch data. The market may be closed, or Yahoo may be rate-limiting. Try again shortly.")
+    st.stop()
+
+data = data.copy()
+data["Day"] = data.index.date
+days = sorted(data["Day"].unique())
+today_date = days[-1]
+prev_date = days[-2] if len(days) > 1 else None
+today = data[data["Day"] == today_date]
+prev_day = data[data["Day"] == prev_date] if prev_date else None
+
+# Staleness warning
+try:
+    age_min = (pd.Timestamp.now(tz=data.index.tz) - data.index[-1]).total_seconds() / 60
+    if not is_crypto and age_min > max(3 * INTERVAL_MIN, 15):
+        st.warning(f"Latest bar is {age_min:.0f} min old (market closed or data delayed). "
+                   f"Levels reflect the last session.")
+except Exception:
+    pass
+
+# Price and daily change
+quote = get_quote(yf_symbol)
+current_price = quote["price"] if quote else float(data["Close"].iloc[-1])
+if quote:
+    prev_close = quote["prev"]
+elif prev_day is not None:
+    prev_close = float(prev_day["Close"].iloc[-1])
+else:
+    prev_close = float(today["Open"].iloc[0])
+day_change = current_price - prev_close
+day_pct = day_change / prev_close * 100 if prev_close else 0
+change_color = "#00ff88" if day_change >= 0 else "#ff4444"
+sign = "+" if day_change >= 0 else ""
+arrow = "▲" if day_change >= 0 else "▼"
+
+st.markdown(f"""
+<div class="price-card">
+    <div class="big-price">${current_price:.2f}</div>
+    <div class="price-change" style="color:{change_color};">{sign}{day_change:.2f} ({sign}{day_pct:.2f}%) {arrow} today</div>
+</div>
+""", unsafe_allow_html=True)
+
+# ----------------------------------------------------------------------------
+# Indicators
+# ----------------------------------------------------------------------------
+data["EMA_Fast"] = data["Close"].ewm(span=9, adjust=False).mean()
+data["EMA_Slow"] = data["Close"].ewm(span=21, adjust=False).mean()
+
+# VWAP resets each session
+typical = (data["High"] + data["Low"] + data["Close"]) / 3
+cum_pv = (typical * data["Volume"]).groupby(data["Day"]).cumsum()
+cum_vol = data["Volume"].groupby(data["Day"]).cumsum().replace(0, np.nan)
+data["VWAP"] = cum_pv / cum_vol  # NaN for index symbols with no volume
+
+# ATR (Wilder smoothing)
+prev_c = data["Close"].shift(1)
+tr = pd.concat([data["High"] - data["Low"],
+                (data["High"] - prev_c).abs(),
+                (data["Low"] - prev_c).abs()], axis=1).max(axis=1)
+data["ATR"] = tr.ewm(alpha=1 / 14, adjust=False).mean()
+atr = float(data["ATR"].iloc[-1])
+if not np.isfinite(atr) or atr <= 0:
+    atr = float((data["High"] - data["Low"]).mean())
+
+today = data[data["Day"] == today_date]
+last = data.iloc[-1]
+last_close = float(last["Close"])
+last_fast, last_slow, last_vwap = float(last["EMA_Fast"]), float(last["EMA_Slow"]), last["VWAP"]
+has_vwap = pd.notna(last_vwap)
+
+# Opening range (today's first N minutes)
+or_bars = max(1, or_minutes // INTERVAL_MIN)
+or_slice = today.iloc[:or_bars]
+or_high, or_low = float(or_slice["High"].max()), float(or_slice["Low"].min())
+or_complete = len(today) >= or_bars
+
+# Time-of-day relative volume: today's cumulative volume so far vs. the
+# average cumulative volume of prior sessions at the same bar count.
+def relative_volume(df, today_date):
+    today_df = df[df["Day"] == today_date]
+    n = len(today_df)
+    prior = [g["Volume"].iloc[:n].sum() for d, g in df[df["Day"] < today_date].groupby("Day")]
+    prior = [v for v in prior if v > 0]
+    if not prior or today_df["Volume"].sum() <= 0:
+        return None
+    return float(today_df["Volume"].sum() / np.mean(prior))
+
+
+rvol = relative_volume(data, today_date)
+
+
+def rvol_label(x):
+    if x is None:
+        return "n/a"
+    if x < 0.7:
+        return "Low conviction (move may fade)"
+    if x < 1.5:
+        return "Normal conviction"
+    if x < 2.0:
+        return "High conviction"
+    return "Very high conviction"
+
+
+# Point of control from a volume-by-price histogram of today's bars
+def point_of_control(df, bins=40):
+    if df["Volume"].sum() <= 0:
+        return None
+    tp = (df["High"] + df["Low"] + df["Close"]) / 3
+    if tp.max() <= tp.min():
+        return None
+    hist, edges = np.histogram(tp, bins=bins, weights=df["Volume"])
+    i = int(hist.argmax())
+    return float((edges[i] + edges[i + 1]) / 2)
+
+
+poc_price = point_of_control(today)
+
+# Previous-day levels and fibs
+pdh = pdl = pdc = fib_382 = fib_50 = fib_618 = None
+if prev_day is not None:
+    pdh, pdl, pdc = float(prev_day["High"].max()), float(prev_day["Low"].min()), float(prev_day["Close"].iloc[-1])
+    rng = pdh - pdl
+    fib_382, fib_50, fib_618 = pdh - rng * 0.382, pdh - rng * 0.5, pdh - rng * 0.618
+
+# ----------------------------------------------------------------------------
+# Bias (symmetric: all signals must agree for BULLISH / BEARISH)
+# ----------------------------------------------------------------------------
+score = (1 if last_close > last_fast else -1) + (1 if last_fast > last_slow else -1)
+max_score = 2
+if has_vwap:
+    score += 1 if last_close > last_vwap else -1
+    max_score = 3
+bias = "BULLISH" if score == max_score else "BEARISH" if score == -max_score else "NEUTRAL"
+bias_color = {"BULLISH": "#00ff88", "BEARISH": "#ff4444", "NEUTRAL": "#ffaa00"}[bias]
+
+# ----------------------------------------------------------------------------
+# Options snapshot (non-crypto only): implied move + OI walls
+# ----------------------------------------------------------------------------
+opt = None if is_crypto else get_options_snapshot(yf_symbol)
+straddle = call_wall = put_wall = pc_ratio = None
+if opt:
+    calls, puts = opt["calls"].copy(), opt["puts"].copy()
+
+    def mid(row):
+        b, a = row.get("bid", 0) or 0, row.get("ask", 0) or 0
+        return (b + a) / 2 if b > 0 and a > 0 else float(row.get("lastPrice", 0) or 0)
+
+    try:
+        c_atm = calls.iloc[(calls["strike"] - current_price).abs().argsort().iloc[0]]
+        p_atm = puts.iloc[(puts["strike"] - current_price).abs().argsort().iloc[0]]
+        straddle = mid(c_atm) + mid(p_atm)
+        above = calls[calls["strike"] > current_price]
+        below = puts[puts["strike"] < current_price]
+        if not above.empty and above["openInterest"].fillna(0).max() > 0:
+            call_wall = float(above.loc[above["openInterest"].fillna(0).idxmax(), "strike"])
+        if not below.empty and below["openInterest"].fillna(0).max() > 0:
+            put_wall = float(below.loc[below["openInterest"].fillna(0).idxmax(), "strike"])
+        cv, pv = calls["volume"].fillna(0).sum(), puts["volume"].fillna(0).sum()
+        pc_ratio = pv / cv if cv > 0 else None
+    except Exception:
+        straddle = None
+
+# ----------------------------------------------------------------------------
+# Key levels
+# ----------------------------------------------------------------------------
+levels = []
+
+
+def add_level(name, price, kind):
+    if price is not None and pd.notna(price):
+        levels.append({"name": name, "price": float(price), "type": kind})
+
+
+add_level("Previous Day High (PDH)", pdh, "Resistance")
+add_level("Previous Day Low (PDL)", pdl, "Support")
+add_level("Previous Day Close", pdc, "Reference")
+add_level(f"Opening Range High ({or_minutes}m)" + ("" if or_complete else " – forming"), or_high, "Resistance")
+add_level(f"Opening Range Low ({or_minutes}m)" + ("" if or_complete else " – forming"), or_low, "Support")
+add_level("VWAP", last_vwap if has_vwap else None, "Dynamic")
+add_level("EMA 9", last_fast, "Dynamic")
+add_level("EMA 21", last_slow, "Dynamic")
+add_level("Point of Control (today)", poc_price, "Volume")
+add_level("Fib 38.2% (prev day)", fib_382, "Retracement")
+add_level("Fib 50% (prev day)", fib_50, "Retracement")
+add_level("Fib 61.8% (prev day)", fib_618, "Retracement")
+if opt:
+    add_level(f"Call OI Wall ({opt['expiry']})", call_wall, "Options")
+    add_level(f"Put OI Wall ({opt['expiry']})", put_wall, "Options")
+add_level(f"ATR Band Upper (+{atr_mult:g}x)", current_price + atr * atr_mult, "ATR")
+add_level(f"ATR Band Lower (-{atr_mult:g}x)", current_price - atr * atr_mult, "ATR")
+
+# ----------------------------------------------------------------------------
+# Top metrics
+# ----------------------------------------------------------------------------
+c1, c2, c3, c4, c5 = st.columns(5)
+c1.metric("Bias", bias, f"score {score:+d}/{max_score}", delta_color="off")
+c2.metric("vs VWAP", ("Above" if last_close > last_vwap else "Below") if has_vwap else "n/a")
+c3.metric("EMA 9/21", "Fast > Slow" if last_fast > last_slow else "Fast < Slow")
+c4.metric("Rel. Volume (time-of-day)", f"{rvol:.2f}x" if rvol is not None else "n/a")
+c5.metric(f"ATR(14, {interval})", f"{atr:.2f}")
+
+st.markdown(f"<h2 style='color:{bias_color}; text-align:center;'>Short-term Bias: {bias}</h2>",
+            unsafe_allow_html=True)
+
+if not has_vwap:
+    st.caption("This symbol has no volume data, so VWAP, POC and RVOL are unavailable.")
+
+# ----------------------------------------------------------------------------
+# Chart
+# ----------------------------------------------------------------------------
+if go is not None:
+    view = data[data["Day"] >= prev_date] if prev_date else data
+    fig = go.Figure()
+    fig.add_trace(go.Candlestick(x=view.index, open=view["Open"], high=view["High"],
+                                 low=view["Low"], close=view["Close"], name="Price"))
+    fig.add_trace(go.Scatter(x=view.index, y=view["EMA_Fast"], name="EMA 9", line=dict(width=1, color="#00bfff")))
+    fig.add_trace(go.Scatter(x=view.index, y=view["EMA_Slow"], name="EMA 21", line=dict(width=1, color="#ff9900")))
+    if has_vwap:
+        fig.add_trace(go.Scatter(x=view.index, y=view["VWAP"], name="VWAP", line=dict(width=2, color="#ffffff", dash="dot")))
+    for lv in levels:
+        if lv["name"].startswith(("Previous Day High", "Previous Day Low", "Point of Control", "Call OI", "Put OI")):
+            fig.add_hline(y=lv["price"], line=dict(width=1, dash="dash", color="#888"),
+                          annotation_text=lv["name"].split(" (")[0], annotation_position="right")
+    fig.update_layout(template="plotly_dark", height=520, margin=dict(l=10, r=10, t=10, b=10),
+                      xaxis_rangeslider_visible=False, legend=dict(orientation="h"))
+    if not is_crypto:
+        fig.update_xaxes(rangebreaks=[dict(bounds=["sat", "mon"]), dict(bounds=[16, 9.5], pattern="hour")])
+    try:
+        st.plotly_chart(fig, width="stretch")
+    except TypeError:  # older Streamlit
+        st.plotly_chart(fig, use_container_width=True)
+
+# ----------------------------------------------------------------------------
+# Level ladder
+# ----------------------------------------------------------------------------
+st.subheader("Key Levels")
+ladder = levels + [{"name": "▶ CURRENT PRICE", "price": current_price, "type": "—"}]
+ladder.sort(key=lambda x: x["price"], reverse=True)
+rows = [{"Level": l["name"], "Price": f"${l['price']:.2f}",
+         "Dist %": f"{(l['price'] / current_price - 1) * 100:+.2f}%" if l["type"] != "—" else "",
+         "Type": l["type"]} for l in ladder]
+
+
+def show_df(df):
+    try:
+        st.dataframe(df, width="stretch", hide_index=True)
+    except TypeError:  # older Streamlit
+        st.dataframe(df, use_container_width=True, hide_index=True)
+
+
+show_df(pd.DataFrame(rows))
+
+# ----------------------------------------------------------------------------
+# Options context
+# ----------------------------------------------------------------------------
+if opt and straddle:
+    st.subheader(f"Options Context (nearest expiry {opt['expiry']})")
+    o1, o2, o3 = st.columns(3)
+    o1.metric("ATM straddle (implied move)", f"${straddle:.2f}", f"±{straddle / current_price * 100:.2f}%", delta_color="off")
+    o2.metric("Implied range", f"${current_price - straddle:.2f} – ${current_price + straddle:.2f}")
+    o3.metric("Put/Call volume", f"{pc_ratio:.2f}" if pc_ratio is not None else "n/a")
+    st.caption("Straddle price is a rough market-implied move into that expiry, not a forecast. "
+               "Yahoo option quotes can be delayed or stale; confirm in your broker.")
+elif not is_crypto:
+    st.caption("Options data unavailable for this symbol right now.")
+
+# ----------------------------------------------------------------------------
+# Entry guidance (nearest levels, not the most extreme ones)
+# ----------------------------------------------------------------------------
+st.subheader("Bitcoin / Perps Guidance" if is_crypto else "Entry Guidance for 0DTE")
+
+sr_levels = [l for l in levels if l["type"] != "ATR"]
+min_gap = 0.25 * atr  # ignore levels sitting right on top of price
+supports = [l for l in sr_levels if l["price"] <= current_price - min_gap]
+resists = [l for l in sr_levels if l["price"] >= current_price + min_gap]
+support = max(supports, key=lambda l: l["price"]) if supports else None
+resist = min(resists, key=lambda l: l["price"]) if resists else None
+
+
+def build_setup(side):
+    entry_lvl, target_lvl = (support, resist) if side == "long" else (resist, support)
+    if entry_lvl is None:
+        return None
+    entry = entry_lvl["price"]
+    stop = entry - stop_mult * atr if side == "long" else entry + stop_mult * atr
+    risk = abs(entry - stop)
+    target = target_lvl["price"] if target_lvl else None
+    rr = abs(target - entry) / risk if target and risk > 0 else None
+    contracts = None
+    if not is_crypto and risk > 0:
+        # Delta approximation only; gamma/theta on 0DTE can change this fast.
+        contracts = math.floor(risk_dollars / (risk * opt_delta * 100))
+    return {"entry_lvl": entry_lvl, "entry": entry, "stop": stop, "target": target,
+            "target_name": target_lvl["name"] if target_lvl else None, "rr": rr, "contracts": contracts}
+
+
+def render_setup(title, s, aligned):
+    tag = " ✅ aligned with bias" if aligned else ""
+    st.markdown(f"**{title}{tag}**")
+    if s is None:
+        st.write("No qualifying level found.")
+        return
+    lines = [f"- Entry zone: ~${s['entry']:.2f} ({s['entry_lvl']['name']})",
+             f"- Stop: ${s['stop']:.2f} ({stop_mult:g}x ATR beyond the level)"]
+    if s["target"]:
+        lines.append(f"- First target: ${s['target']:.2f} ({s['target_name']})")
+    if s["rr"] is not None:
+        lines.append(f"- Reward/risk to first target: {s['rr']:.1f}R")
+    if s["contracts"] is not None:
+        lines.append(f"- Size at ${risk_dollars:,} risk (delta {opt_delta:g}): ~{s['contracts']} contract(s)")
+    st.markdown("\n".join(lines))
+
+
+long_setup, short_setup = build_setup("long"), build_setup("short")
+colL, colS = st.columns(2)
+with colL:
+    render_setup("Long / Calls on a pullback" if not is_crypto else "Long on a pullback",
+                 long_setup, bias == "BULLISH")
+with colS:
+    render_setup("Short / Puts on a rally" if not is_crypto else "Short on a rally",
+                 short_setup, bias == "BEARISH")
+
+st.markdown(f"""
+- **Relative volume:** {f'{rvol:.2f}x' if rvol is not None else 'n/a'} → {rvol_label(rvol)}
+- **Opening range:** {'price above OR high' if last_close > or_high else 'price below OR low' if last_close < or_low else 'price inside OR'}{'' if or_complete else ' (still forming)'}
+""")
+if is_crypto:
+    st.markdown("- **Perps note:** Check funding rates; persistently high positive funding can mean crowded longs. "
+                "Day boundaries here are UTC, so the opening range and previous-day levels are arbitrary for 24/7 markets.")
+else:
+    st.markdown("- **Risk:** 0DTE options decay fast and gamma makes P&L non-linear near the strike. "
+                "The sizing above is a rough delta estimate, so check real option prices before entering.")
+st.caption("These are rule-of-thumb levels from public delayed data, not signals. Backtest and paper trade first.")
+
+# ----------------------------------------------------------------------------
+# News / catalysts
+# ----------------------------------------------------------------------------
+st.subheader("Recent News & Catalysts")
+CATALYST_RE = re.compile(
+    r"\b(fed|fomc|rates?|inflation|cpi|ppi|tariffs?|war|geopolitic\w*|earnings|guidance|"
+    r"jobs|payrolls|unemployment|recession|stimulus)\b", re.IGNORECASE)
+
+news_items = get_news(yf_symbol)
 if news_items:
     for item in news_items:
-        title = item.get("title") or (item.get("content") or {}).get("title") or "No title"
-        publisher = item.get("publisher") or ((item.get("content") or {}).get("provider") or {}).get("displayName", "")
-        link = item.get("link") or ((item.get("content") or {}).get("clickThroughUrl") or {}).get("url", "#")
-        
-        title_lower = str(title).lower()
-        is_catalyst = any(kw in title_lower for kw in catalyst_keywords)
-        
-        if is_catalyst:
-            st.markdown(f'<div class="catalyst-alert"><strong>⚠️ {title}</strong><br><small>{publisher}</small></div>', unsafe_allow_html=True)
+        content = item.get("content") or {}
+        title = item.get("title") or content.get("title") or "No title"
+        publisher = item.get("publisher") or (content.get("provider") or {}).get("displayName", "")
+        link = item.get("link") or (content.get("clickThroughUrl") or {}).get("url") \
+            or (content.get("canonicalUrl") or {}).get("url") or ""
+        safe_title, safe_pub = html.escape(str(title)), html.escape(str(publisher))
+        if link.startswith(("http://", "https://")):
+            safe_title = f'<a href="{html.escape(link, quote=True)}" target="_blank" rel="noopener">{safe_title}</a>'
+        if CATALYST_RE.search(str(title)):
+            st.markdown(f'<div class="catalyst-alert"><strong>⚠️ {safe_title}</strong><br><small>{safe_pub}</small></div>',
+                        unsafe_allow_html=True)
         else:
-            st.markdown(f"- [{title}]({link}) — {publisher}")
+            st.markdown(f'<div class="news-item">{safe_title} — <small>{safe_pub}</small></div>',
+                        unsafe_allow_html=True)
 else:
     st.info("No recent news available for this ticker.")
 
-st.caption(f"Last update: {data.index[-1]} | Auto-refreshes every 60 seconds | Not financial advice.")
+st.caption(f"Last bar: {data.index[-1]} | Auto-refresh every {refresh_s}s | Not financial advice.")
