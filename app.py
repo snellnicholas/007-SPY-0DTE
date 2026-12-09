@@ -3,7 +3,7 @@ import yfinance as yf
 import pandas as pd
 from streamlit_autorefresh import st_autorefresh
 
-st.set_page_config(page_title="0DTE Key Levels", layout="wide")
+st.set_page_config(page_title="The Hedge", layout="wide")
 
 st_autorefresh(interval=60000, key="datarefresh")
 
@@ -19,7 +19,7 @@ st.markdown("""
         text-align: center;
     }
     .header-title {
-        font-size: 2.2rem;
+        font-size: 2.4rem;
         font-weight: 700;
         margin: 0;
         letter-spacing: 1px;
@@ -84,8 +84,8 @@ st.markdown("""
 # Custom header
 st.markdown("""
 <div class="header-container">
-    <div class="header-title">0DTE <span>LEVELS</span></div>
-    <div class="header-tagline">Key Levels • Bias • Entry Zones • Catalysts</div>
+    <div class="header-title">The <span>Hedge</span></div>
+    <div class="header-tagline">Levels • Bias • Entries • Catalysts</div>
 </div>
 """, unsafe_allow_html=True)
 
@@ -139,7 +139,7 @@ ticker_html = f'''
 
 st.markdown(ticker_html, unsafe_allow_html=True)
 
-# Main ticker selection (Bitcoin added)
+# Main ticker selection
 main_ticker = st.selectbox("Select Ticker for Levels", ["SPY", "QQQ", "IWM", "XSP", "STRL", "BTBT", "BTC-USD"], index=0)
 
 # Fetch main data
