@@ -89,8 +89,9 @@ st.markdown("""
 </div>
 """, unsafe_allow_html=True)
 
-# Top 10 SPY holdings
+# Top 10 SPY holdings + Bitcoin
 ticker_map = {
+    "Bitcoin": "BTC-USD",
     "Apple": "AAPL",
     "Microsoft": "MSFT",
     "Nvidia": "NVDA",
@@ -138,8 +139,8 @@ ticker_html = f'''
 
 st.markdown(ticker_html, unsafe_allow_html=True)
 
-# Main ticker selection (BTBT added)
-main_ticker = st.selectbox("Select Ticker for Levels", ["SPY", "QQQ", "IWM", "XSP", "STRL", "BTBT"], index=0)
+# Main ticker selection (Bitcoin added)
+main_ticker = st.selectbox("Select Ticker for Levels", ["SPY", "QQQ", "IWM", "XSP", "STRL", "BTBT", "BTC-USD"], index=0)
 
 # Fetch main data
 @st.cache_data(ttl=30)
@@ -219,18 +220,33 @@ levels.append({"Level": "EMA 21", "Price": f"${last_ema_slow:.2f}", "Type": "Dyn
 
 st.dataframe(pd.DataFrame(levels), use_container_width=True)
 
-bullish_entry = min(last_vwap, last_ema_fast, pdl if pdl else last_vwap)
-bearish_entry = max(last_vwap, last_ema_fast, pdh if pdh else last_vwap)
-
-st.subheader("Entry Guidance for 0DTE")
-st.markdown(f"""
-- **Bias:** {bias}
-- **Bullish Entry Zone:** Near ${bullish_entry:.2f} (support / VWAP / EMA area). Look for bounce with volume.
-- **Bearish Entry Zone:** Near ${bearish_entry:.2f} (resistance / VWAP / EMA area). Look for rejection with volume.
-- **Strong Bullish Setup:** Price holding above VWAP and both EMAs.
-- **Strong Bearish Setup:** Price holding below VWAP and both EMAs.
-- **Risk Management:** 0DTE decays fast. Use tight stops just beyond the entry zone.
-""")
+# Different guidance for Bitcoin vs stocks/ETFs
+if main_ticker == "BTC-USD":
+    st.subheader("Bitcoin / Perps Guidance")
+    bullish_entry = min(last_vwap, last_ema_fast, pdl if pdl else last_vwap)
+    bearish_entry = max(last_vwap, last_ema_fast, pdh if pdh else last_vwap)
+    st.markdown(f"""
+    - **Bias:** {bias}
+    - **Long / Buy Zone (Spot or Long Perp):** Near ${bullish_entry:.2f} (support / VWAP / EMA). Look for bounce with volume.
+    - **Short / Sell Zone (Short Perp):** Near ${bearish_entry:.2f} (resistance / VWAP / EMA). Look for rejection with volume.
+    - **Strong Long Setup:** Price holding above VWAP and both EMAs.
+    - **Strong Short Setup:** Price holding below VWAP and both EMAs.
+    - **Perps Note:** Watch funding rates. High positive funding can favor shorts on strength; high negative funding can favor longs on weakness.
+    - **Risk Management:** Use tight stops just beyond the entry zone. Perps have no expiration but funding and liquidation risk apply.
+    """)
+else:
+    # Standard 0DTE options guidance
+    bullish_entry = min(last_vwap, last_ema_fast, pdl if pdl else last_vwap)
+    bearish_entry = max(last_vwap, last_ema_fast, pdh if pdh else last_vwap)
+    st.subheader("Entry Guidance for 0DTE")
+    st.markdown(f"""
+    - **Bias:** {bias}
+    - **Bullish Entry Zone:** Near ${bullish_entry:.2f} (support / VWAP / EMA area). Look for bounce with volume.
+    - **Bearish Entry Zone:** Near ${bearish_entry:.2f} (resistance / VWAP / EMA area). Look for rejection with volume.
+    - **Strong Bullish Setup:** Price holding above VWAP and both EMAs.
+    - **Strong Bearish Setup:** Price holding below VWAP and both EMAs.
+    - **Risk Management:** 0DTE decays fast. Use tight stops just beyond the entry zone.
+    """)
 
 # News / Catalysts section
 st.subheader("Recent News & Catalysts")
