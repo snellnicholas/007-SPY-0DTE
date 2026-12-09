@@ -2,6 +2,7 @@ import streamlit as st
 import yfinance as yf
 import pandas as pd
 from streamlit_autorefresh import st_autorefresh
+import numpy as np
 
 st.set_page_config(page_title="The Hedge", layout="wide")
 
@@ -155,7 +156,7 @@ if data.empty:
     st.error("Failed to fetch data.")
     st.stop()
 
-# Calculate daily change for the main ticker
+# Calculate daily change
 try:
     main_info = yf.Ticker(main_ticker).fast_info
     current_price = main_info.last_price
@@ -180,18 +181,49 @@ st.markdown(f"""
 </div>
 """, unsafe_allow_html=True)
 
-# Indicators and levels
+# Core indicators
 data['EMA_Fast'] = data['Close'].ewm(span=9, adjust=False).mean()
 data['EMA_Slow'] = data['Close'].ewm(span=21, adjust=False).mean()
 typical = (data['High'] + data['Low'] + data['Close']) / 3
 data['VWAP'] = (typical * data['Volume']).cumsum() / data['Volume'].cumsum()
 
+# Anchored VWAP (from session start)
+data['Anchored_VWAP'] = data['VWAP']
+
+# Opening Range (first 30 min = first 6 bars of 5m)
+or_bars = min(6, len(data))
+or_high = data['High'].iloc[:or_bars].max()
+or_low = data['Low'].iloc[:or_bars].min()
+
+# Relative Volume
+avg_volume = data['Volume'].mean()
+current_volume = data['Volume'].iloc[-1]
+rvol = current_volume / avg_volume if avg_volume > 0 else 1
+
+# Approximate Point of Control (price with highest volume)
+poc_idx = data['Volume'].idxmax()
+poc_price = data.loc[poc_idx, 'Close']
+
+# Fibonacci from previous day range
 data['Date'] = data.index.date
 daily = data.groupby('Date').agg({'High': 'max', 'Low': 'min'})
 pdh = pdl = None
 if len(daily) > 1:
     prev = daily.iloc[-2]
     pdh, pdl = prev['High'], prev['Low']
+    fib_range = pdh - pdl
+    fib_50 = pdh - (fib_range * 0.5)
+    fib_618 = pdh - (fib_range * 0.618)
+else:
+    fib_50 = fib_618 = None
+
+# Simple ATR for Supertrend-style level
+data['TR'] = np.maximum(data['High'] - data['Low'], 
+                        np.maximum(abs(data['High'] - data['Close'].shift(1)), 
+                                   abs(data['Low'] - data['Close'].shift(1))))
+atr = data['TR'].rolling(14).mean().iloc[-1] if len(data) > 14 else data['TR'].mean()
+supertrend_upper = last_close + (atr * 2) if 'last_close' in locals() else current_price + (atr * 2)
+supertrend_lower = last_close - (atr * 2) if 'last_close' in locals() else current_price - (atr * 2)
 
 last_close = data['Close'].iloc[-1]
 last_ema_fast = data['EMA_Fast'].iloc[-1]
@@ -214,37 +246,48 @@ levels = []
 if pdh:
     levels.append({"Level": "Previous Day High (PDH)", "Price": f"${pdh:.2f}", "Type": "Resistance"})
     levels.append({"Level": "Previous Day Low (PDL)", "Price": f"${pdl:.2f}", "Type": "Support"})
+levels.append({"Level": "Opening Range High", "Price": f"${or_high:.2f}", "Type": "Resistance"})
+levels.append({"Level": "Opening Range Low", "Price": f"${or_low:.2f}", "Type": "Support"})
 levels.append({"Level": "VWAP", "Price": f"${last_vwap:.2f}", "Type": "Dynamic"})
 levels.append({"Level": "EMA 9", "Price": f"${last_ema_fast:.2f}", "Type": "Dynamic"})
 levels.append({"Level": "EMA 21", "Price": f"${last_ema_slow:.2f}", "Type": "Dynamic"})
+levels.append({"Level": "Point of Control (POC)", "Price": f"${poc_price:.2f}", "Type": "Volume"})
+if fib_50:
+    levels.append({"Level": "Fib 50%", "Price": f"${fib_50:.2f}", "Type": "Retracement"})
+    levels.append({"Level": "Fib 61.8%", "Price": f"${fib_618:.2f}", "Type": "Retracement"})
+levels.append({"Level": "Supertrend Upper", "Price": f"${supertrend_upper:.2f}", "Type": "ATR"})
+levels.append({"Level": "Supertrend Lower", "Price": f"${supertrend_lower:.2f}", "Type": "ATR"})
 
 st.dataframe(pd.DataFrame(levels), use_container_width=True)
 
-# Different guidance for Bitcoin vs stocks/ETFs
+st.metric("Relative Volume", f"{rvol:.2f}x")
+
+# Guidance
 if main_ticker == "BTC-USD":
     st.subheader("Bitcoin / Perps Guidance")
-    bullish_entry = min(last_vwap, last_ema_fast, pdl if pdl else last_vwap)
-    bearish_entry = max(last_vwap, last_ema_fast, pdh if pdh else last_vwap)
+    bullish_entry = min(last_vwap, last_ema_fast, or_low, pdl if pdl else last_vwap)
+    bearish_entry = max(last_vwap, last_ema_fast, or_high, pdh if pdh else last_vwap)
     st.markdown(f"""
     - **Bias:** {bias}
-    - **Long / Buy Zone (Spot or Long Perp):** Near ${bullish_entry:.2f} (support / VWAP / EMA). Look for bounce with volume.
-    - **Short / Sell Zone (Short Perp):** Near ${bearish_entry:.2f} (resistance / VWAP / EMA). Look for rejection with volume.
-    - **Strong Long Setup:** Price holding above VWAP and both EMAs.
-    - **Strong Short Setup:** Price holding below VWAP and both EMAs.
-    - **Perps Note:** Watch funding rates. High positive funding can favor shorts on strength; high negative funding can favor longs on weakness.
-    - **Risk Management:** Use tight stops just beyond the entry zone. Perps have no expiration but funding and liquidation risk apply.
+    - **Long / Buy Zone:** Near ${bullish_entry:.2f} (support / VWAP / OR Low / EMA)
+    - **Short / Sell Zone:** Near ${bearish_entry:.2f} (resistance / VWAP / OR High / EMA)
+    - **Strong Long Setup:** Price above VWAP, both EMAs, and OR High
+    - **Strong Short Setup:** Price below VWAP, both EMAs, and OR Low
+    - **Relative Volume:** {rvol:.2f}x average — higher confirms the move
+    - **Perps Note:** Watch funding rates. High positive funding favors shorts on strength.
+    - **Risk Management:** Use tight stops beyond the entry zone.
     """)
 else:
-    # Standard 0DTE options guidance
-    bullish_entry = min(last_vwap, last_ema_fast, pdl if pdl else last_vwap)
-    bearish_entry = max(last_vwap, last_ema_fast, pdh if pdh else last_vwap)
     st.subheader("Entry Guidance for 0DTE")
+    bullish_entry = min(last_vwap, last_ema_fast, or_low, pdl if pdl else last_vwap)
+    bearish_entry = max(last_vwap, last_ema_fast, or_high, pdh if pdh else last_vwap)
     st.markdown(f"""
     - **Bias:** {bias}
-    - **Bullish Entry Zone:** Near ${bullish_entry:.2f} (support / VWAP / EMA area). Look for bounce with volume.
-    - **Bearish Entry Zone:** Near ${bearish_entry:.2f} (resistance / VWAP / EMA area). Look for rejection with volume.
-    - **Strong Bullish Setup:** Price holding above VWAP and both EMAs.
-    - **Strong Bearish Setup:** Price holding below VWAP and both EMAs.
+    - **Bullish Entry Zone:** Near ${bullish_entry:.2f} (support / VWAP / OR Low / EMA)
+    - **Bearish Entry Zone:** Near ${bearish_entry:.2f} (resistance / VWAP / OR High / EMA)
+    - **Strong Bullish Setup:** Price holding above VWAP, both EMAs, and OR High
+    - **Strong Bearish Setup:** Price holding below VWAP, both EMAs, and OR Low
+    - **Relative Volume:** {rvol:.2f}x average — higher confirms the move
     - **Risk Management:** 0DTE decays fast. Use tight stops just beyond the entry zone.
     """)
 
