@@ -1,6 +1,7 @@
 import html
 import math
 import re
+from datetime import date
 from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
@@ -19,14 +20,22 @@ st.set_page_config(page_title="The Hedge", layout="wide")
 # ----------------------------------------------------------------------------
 # Sidebar settings
 # ----------------------------------------------------------------------------
+OPTIONS_MODE = "Options (0DTE / intraday)"
+STOCK_MODE = "Stocks (3+ month holds)"
+
 st.sidebar.header("Settings")
-refresh_s = st.sidebar.slider("Auto-refresh (seconds)", 15, 300, 60, step=15)
-interval = st.sidebar.selectbox("Bar interval", ["1m", "5m", "15m"], index=1)
-or_minutes = st.sidebar.selectbox("Opening range (minutes)", [15, 30, 60], index=1)
-atr_mult = st.sidebar.number_input("ATR band multiple", 0.5, 5.0, 2.0, step=0.5)
-stop_mult = st.sidebar.number_input("Stop distance (x ATR beyond level)", 0.1, 2.0, 0.5, step=0.1)
-risk_dollars = st.sidebar.number_input("Max risk per trade ($)", 10, 100000, 100, step=10)
-opt_delta = st.sidebar.number_input("Option delta (for sizing)", 0.05, 1.0, 0.5, step=0.05)
+mode = st.sidebar.radio("Mode", [OPTIONS_MODE, STOCK_MODE])
+if mode == OPTIONS_MODE:
+    refresh_s = st.sidebar.slider("Auto-refresh (seconds)", 15, 300, 60, step=15)
+    interval = st.sidebar.selectbox("Bar interval", ["1m", "5m", "15m"], index=1)
+    or_minutes = st.sidebar.selectbox("Opening range (minutes)", [15, 30, 60], index=1)
+    atr_mult = st.sidebar.number_input("ATR band multiple", 0.5, 5.0, 2.0, step=0.5)
+    stop_mult = st.sidebar.number_input("Stop distance (x ATR beyond level)", 0.1, 2.0, 0.5, step=0.1)
+    risk_dollars = st.sidebar.number_input("Max risk per trade ($)", 10, 100000, 100, step=10)
+    opt_delta = st.sidebar.number_input("Option delta (for sizing)", 0.05, 1.0, 0.5, step=0.05)
+else:
+    refresh_s, interval, or_minutes = 300, "5m", 30
+    atr_mult, stop_mult, risk_dollars, opt_delta = 2.0, 0.5, 100, 0.5
 
 st_autorefresh(interval=refresh_s * 1000, key="datarefresh")
 
@@ -159,6 +168,376 @@ def get_news(symbol):
         return []
 
 
+CATALYST_RE = re.compile(
+    r"\b(fed|fomc|rates?|inflation|cpi|ppi|tariffs?|war|geopolitic\w*|earnings|guidance|"
+    r"jobs|payrolls|unemployment|recession|stimulus)\b", re.IGNORECASE)
+
+
+def render_news(symbol):
+    st.subheader("Recent News & Catalysts")
+    news_items = get_news(symbol)
+    if news_items:
+        for item in news_items:
+            content = item.get("content") or {}
+            title = item.get("title") or content.get("title") or "No title"
+            publisher = item.get("publisher") or (content.get("provider") or {}).get("displayName", "")
+            link = item.get("link") or (content.get("clickThroughUrl") or {}).get("url") \
+                or (content.get("canonicalUrl") or {}).get("url") or ""
+            safe_title, safe_pub = html.escape(str(title)), html.escape(str(publisher))
+            if link.startswith(("http://", "https://")):
+                safe_title = f'<a href="{html.escape(link, quote=True)}" target="_blank" rel="noopener">{safe_title}</a>'
+            if CATALYST_RE.search(str(title)):
+                st.markdown(f'<div class="catalyst-alert"><strong>⚠️ {safe_title}</strong><br><small>{safe_pub}</small></div>',
+                            unsafe_allow_html=True)
+            else:
+                st.markdown(f'<div class="news-item">{safe_title} — <small>{safe_pub}</small></div>',
+                            unsafe_allow_html=True)
+    else:
+        st.info("No recent news available for this ticker.")
+
+
+# ----------------------------------------------------------------------------
+# Stock mode (position trades, 3+ month holds, daily bars)
+# ----------------------------------------------------------------------------
+def _num(x):
+    try:
+        v = float(x)
+        return v if np.isfinite(v) else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _f2(v):
+    return "n/a" if v is None or pd.isna(v) else f"{v:,.2f}"
+
+
+def _fmt_big(x):
+    x = _num(x)
+    if x is None:
+        return "n/a"
+    for unit, div in (("T", 1e12), ("B", 1e9), ("M", 1e6)):
+        if abs(x) >= div:
+            return f"${x / div:.2f}{unit}"
+    return f"${x:,.0f}"
+
+
+def _fmt_pct(x):
+    x = _num(x)
+    return "n/a" if x is None else f"{x * 100:.1f}%"
+
+
+def _fmt_x(x):
+    x = _num(x)
+    return "n/a" if x is None else f"{x:.1f}"
+
+
+def show_table(df):
+    try:
+        st.dataframe(df, width="stretch", hide_index=True)
+    except TypeError:  # older Streamlit
+        st.dataframe(df, use_container_width=True, hide_index=True)
+
+
+def show_plotly(fig):
+    try:
+        st.plotly_chart(fig, width="stretch")
+    except TypeError:  # older Streamlit
+        st.plotly_chart(fig, use_container_width=True)
+
+
+@st.cache_data(ttl=600)
+def fetch_daily(symbol):
+    df = yf.download(symbol, period="2y", interval="1d", progress=False, auto_adjust=False)
+    if df is None or df.empty:
+        return pd.DataFrame()
+    if isinstance(df.columns, pd.MultiIndex):
+        df.columns = df.columns.get_level_values(0)
+    return df.dropna(subset=["Open", "High", "Low", "Close"])
+
+
+@st.cache_data(ttl=3600)
+def get_stock_info(symbol):
+    out = {}
+    try:
+        info = yf.Ticker(symbol).info or {}
+        for k in ("longName", "sector", "industry", "marketCap", "trailingPE", "forwardPE",
+                  "revenueGrowth", "profitMargins", "earningsGrowth", "targetMeanPrice",
+                  "targetLowPrice", "targetHighPrice", "recommendationKey",
+                  "numberOfAnalystOpinions"):
+            out[k] = info.get(k)
+    except Exception:
+        pass
+    try:
+        cal = yf.Ticker(symbol).calendar
+        if isinstance(cal, dict):
+            dates = [pd.Timestamp(x).date() for x in (cal.get("Earnings Date") or [])]
+            dates = [x for x in dates if x >= date.today()]
+            if dates:
+                out["next_earnings"] = min(dates)
+    except Exception:
+        pass
+    return out
+
+
+def compute_stock_indicators(df):
+    d = df.copy()
+    d["EMA21"] = d["Close"].ewm(span=21, adjust=False).mean()
+    d["SMA50"] = d["Close"].rolling(50).mean()
+    d["SMA200"] = d["Close"].rolling(200).mean()
+
+    delta = d["Close"].diff()
+    gain = delta.clip(lower=0).ewm(alpha=1 / 14, adjust=False).mean()
+    loss = (-delta.clip(upper=0)).ewm(alpha=1 / 14, adjust=False).mean()
+    rs = gain / loss.replace(0, np.nan)
+    d["RSI"] = 100 - 100 / (1 + rs)
+
+    macd = d["Close"].ewm(span=12, adjust=False).mean() - d["Close"].ewm(span=26, adjust=False).mean()
+    d["MACD_Hist"] = macd - macd.ewm(span=9, adjust=False).mean()
+
+    prev_c = d["Close"].shift(1)
+    tr = pd.concat([d["High"] - d["Low"], (d["High"] - prev_c).abs(), (d["Low"] - prev_c).abs()], axis=1).max(axis=1)
+    d["ATR"] = tr.ewm(alpha=1 / 14, adjust=False).mean()
+    return d
+
+
+def size_position(entry, stop, risk_budget, account):
+    rps = entry - stop
+    if rps <= 0 or entry <= 0:
+        return None
+    shares = math.floor(risk_budget / rps)
+    max_shares = math.floor(account / entry)
+    capped = shares > max_shares
+    shares = max(0, min(shares, max_shares))
+    return {"shares": shares, "value": shares * entry, "pct": shares * entry / account * 100,
+            "loss": shares * rps, "capped": capped}
+
+
+def render_stock_mode(symbol, account_size, risk_pct, stop_atr):
+    daily = fetch_daily(symbol)
+    if daily.empty or len(daily) < 60:
+        st.error("Not enough daily price history for this ticker (need at least ~60 trading days).")
+        return
+    d = compute_stock_indicators(daily)
+    last = d.iloc[-1]
+    is_crypto_sym = symbol.endswith("-USD")
+    info = {} if is_crypto_sym else get_stock_info(symbol)
+
+    # Price card
+    quote = get_quote(symbol)
+    price = quote["price"] if quote else float(last["Close"])
+    prev_close = quote["prev"] if quote else float(d["Close"].iloc[-2])
+    chg = price - prev_close
+    pct = chg / prev_close * 100 if prev_close else 0
+    color = "#00ff88" if chg >= 0 else "#ff4444"
+    sg = "+" if chg >= 0 else ""
+    arrow = "▲" if chg >= 0 else "▼"
+    name = info.get("longName") or symbol
+    st.markdown(f"""
+<div class="price-card">
+    <div style="color:#aaa;">{html.escape(str(name))}</div>
+    <div class="big-price">${price:.2f}</div>
+    <div class="price-change" style="color:{color};">{sg}{chg:.2f} ({sg}{pct:.2f}%) {arrow} today</div>
+</div>
+""", unsafe_allow_html=True)
+
+    # Indicators
+    ema21 = float(last["EMA21"])
+    sma50, sma200 = float(last["SMA50"]), float(last["SMA200"])
+    sma200_prev = float(d["SMA200"].iloc[-21]) if len(d) > 21 else np.nan
+    rsi, hist = float(last["RSI"]), float(last["MACD_Hist"])
+    atr = float(last["ATR"])
+    if not np.isfinite(atr) or atr <= 0:
+        atr = float((d["High"] - d["Low"]).tail(14).mean())
+    hi52, lo52 = float(d["High"].tail(252).max()), float(d["Low"].tail(252).min())
+    off_high = price / hi52 - 1
+    swing_low = float(d["Low"].tail(20).min())
+
+    # Relative strength vs SPY (6 months)
+    rs6 = None
+    if symbol != "SPY":
+        bench = fetch_daily("SPY")
+        if len(bench) > 130 and len(d) > 130:
+            rs6 = float(d["Close"].iloc[-1] / d["Close"].iloc[-127]
+                        - bench["Close"].iloc[-1] / bench["Close"].iloc[-127])
+
+    # Accumulation: volume on up days vs down days (last 50 bars)
+    t = d.tail(50)
+    chg50 = t["Close"].diff()
+    up_v, dn_v = t.loc[chg50 > 0, "Volume"].sum(), t.loc[chg50 < 0, "Volume"].sum()
+    vol_ratio = float(up_v / dn_v) if dn_v > 0 and up_v > 0 else None
+
+    def na(*vals):
+        return any(v is None or pd.isna(v) for v in vals)
+
+    checks = [
+        ("Price above 200-day SMA", None if na(sma200) else price > sma200,
+         f"${price:.2f} vs ${_f2(sma200)}"),
+        ("50-day SMA above 200-day SMA", None if na(sma50, sma200) else sma50 > sma200,
+         f"${_f2(sma50)} vs ${_f2(sma200)}"),
+        ("200-day SMA rising (vs 1 month ago)", None if na(sma200, sma200_prev) else sma200 > sma200_prev,
+         f"${_f2(sma200)} vs ${_f2(sma200_prev)}"),
+        ("Price above 50-day SMA", None if na(sma50) else price > sma50, f"${price:.2f} vs ${_f2(sma50)}"),
+        ("Within 15% of 52-week high", off_high >= -0.15, f"{off_high * 100:.1f}% from high"),
+        ("Beating SPY over 6 months", None if rs6 is None else rs6 > 0,
+         "n/a" if rs6 is None else f"{rs6 * 100:+.1f} pts vs SPY"),
+        ("MACD histogram positive", None if na(hist) else hist > 0, f"{hist:.2f}"),
+        ("RSI(14) between 45 and 70", None if na(rsi) else 45 <= rsi <= 70, f"{_f2(rsi)}"),
+        ("More volume on up days than down days", None if vol_ratio is None else vol_ratio > 1,
+         "n/a" if vol_ratio is None else f"{vol_ratio:.2f}x (50 days)"),
+    ]
+    total = sum(1 for c in checks if c[1] is not None)
+    score = sum(1 for c in checks if c[1] is True)
+    ratio = score / total if total else 0
+    uptrend_ok = checks[0][1] is True and checks[1][1] is True
+
+    if uptrend_ok and ratio >= 0.75:
+        rating = "STRONG SETUP"
+    elif ratio >= 0.55:
+        rating = "DEVELOPING"
+    else:
+        rating = "WEAK"
+    rating_color = {"STRONG SETUP": "#00ff88", "DEVELOPING": "#ffaa00", "WEAK": "#ff4444"}[rating]
+
+    ext50 = price / sma50 - 1 if not na(sma50) else 0
+    near_support = min(abs(price - ema21), abs(price - sma50) if not na(sma50) else np.inf) <= 1.5 * atr
+    if not uptrend_ok:
+        setup = "NO CLEAN UPTREND – avoid or wait"
+    elif (not na(rsi) and rsi > 70) or ext50 > 0.15:
+        setup = "EXTENDED – wait for a pullback"
+    elif price >= 0.98 * hi52:
+        setup = "BREAKOUT ZONE – at or near 52-week high"
+    elif near_support:
+        setup = "PULLBACK – price near trend support"
+    else:
+        setup = "TREND INTACT – between support levels"
+
+    if na(sma200):
+        st.caption("Less than 200 trading days of history, so the 200-day checks are skipped.")
+
+    c1, c2, c3, c4, c5 = st.columns(5)
+    c1.metric("Setup score", f"{score}/{total}")
+    c2.metric("RSI(14)", _f2(rsi))
+    c3.metric("From 52-wk high", f"{off_high * 100:.1f}%")
+    c4.metric("Daily ATR", f"${atr:.2f}", f"{atr / price * 100:.1f}% of price", delta_color="off")
+    c5.metric("Vs 50-day SMA", "n/a" if na(sma50) else f"{ext50 * 100:+.1f}%")
+    st.markdown(f"<h2 style='color:{rating_color}; text-align:center; margin-bottom:0;'>{rating}</h2>"
+                f"<p style='text-align:center; color:#aaa !important;'>{html.escape(setup)}</p>",
+                unsafe_allow_html=True)
+
+    # Chart
+    if go is not None:
+        view = d.tail(252)
+        fig = go.Figure()
+        fig.add_trace(go.Candlestick(x=view.index, open=view["Open"], high=view["High"],
+                                     low=view["Low"], close=view["Close"], name="Price"))
+        fig.add_trace(go.Scatter(x=view.index, y=view["EMA21"], name="21 EMA", line=dict(width=1, color="#00bfff")))
+        fig.add_trace(go.Scatter(x=view.index, y=view["SMA50"], name="50 SMA", line=dict(width=1.5, color="#ff9900")))
+        fig.add_trace(go.Scatter(x=view.index, y=view["SMA200"], name="200 SMA", line=dict(width=1.5, color="#ff4444")))
+        fig.add_hline(y=hi52, line=dict(width=1, dash="dash", color="#888"),
+                      annotation_text="52-wk high", annotation_position="right")
+        fig.update_layout(template="plotly_dark", height=480, margin=dict(l=10, r=10, t=10, b=10),
+                          xaxis_rangeslider_visible=False, legend=dict(orientation="h"))
+        if not is_crypto_sym:
+            fig.update_xaxes(rangebreaks=[dict(bounds=["sat", "mon"])])
+        show_plotly(fig)
+
+    # Checklist
+    st.subheader("Setup Checklist")
+    show_table(pd.DataFrame([
+        {"Check": label, "Result": "—" if ok is None else "✅" if ok else "❌", "Detail": detail}
+        for label, ok, detail in checks
+    ]))
+    st.caption("Strong = in a confirmed uptrend and at least 75% of checks pass. These are daily-chart rules of thumb.")
+
+    # Levels
+    st.subheader("Key Levels")
+    analyst_target = _num(info.get("targetMeanPrice"))
+    lv = [("52-week high", hi52, "Resistance"), ("52-week low", lo52, "Support"),
+          ("21-day EMA", ema21, "Trend support"), ("50-day SMA", sma50, "Trend support"),
+          ("200-day SMA", sma200, "Major trend"), ("20-day swing low", swing_low, "Support")]
+    if analyst_target:
+        lv.append(("Analyst mean target", analyst_target, "Target"))
+    ladder = [{"Level": n, "Price": v, "Type": k} for n, v, k in lv if not na(v)]
+    ladder.append({"Level": "▶ CURRENT PRICE", "Price": price, "Type": "—"})
+    ladder.sort(key=lambda x: x["Price"], reverse=True)
+    show_table(pd.DataFrame([{
+        "Level": r["Level"], "Price": f"${r['Price']:.2f}",
+        "Dist %": "" if r["Type"] == "—" else f"{(r['Price'] / price - 1) * 100:+.1f}%",
+        "Type": r["Type"]} for r in ladder]))
+
+    # Earnings risk
+    ne = info.get("next_earnings")
+    if ne:
+        days_to = (ne - date.today()).days
+        if days_to <= 21:
+            st.warning(f"Earnings in {days_to} days ({ne}). Holding through earnings adds gap risk. "
+                       f"Consider waiting until after the report or sizing smaller.")
+        else:
+            st.caption(f"Next earnings: {ne} ({days_to} days away).")
+
+    # Trade plan
+    st.subheader("Trade Plan (3+ month hold)")
+    risk_budget = account_size * risk_pct / 100
+    supports = [("21-day EMA", ema21), ("50-day SMA", sma50), ("200-day SMA", sma200), ("20-day swing low", swing_low)]
+    cands = [(n, v) for n, v in supports if not na(v) and v <= price - 0.25 * atr]
+    sup_name, sup = max(cands, key=lambda x: x[1]) if cands else (None, None)
+
+    targets = []
+    if hi52 > price * 1.01:
+        targets.append(("52-week high", hi52))
+    if analyst_target and analyst_target > price * 1.01:
+        targets.append(("Analyst mean target", analyst_target))
+
+    def scenario(title, entry, stop, preferred):
+        tag = " ✅ preferred right now" if preferred else ""
+        st.markdown(f"**{title}{tag}**")
+        rps = entry - stop
+        lines = [f"- Entry: ~${entry:.2f}",
+                 f"- Stop: ${stop:.2f} ({stop_atr:g}x daily ATR below the {sup_name})",
+                 f"- Risk per share: ${rps:.2f} ({rps / entry * 100:.1f}%)"]
+        sz = size_position(entry, stop, risk_budget, account_size)
+        if sz:
+            lines.append(f"- Size: {sz['shares']} shares (~${sz['value']:,.0f}, {sz['pct']:.0f}% of account)")
+            lines.append(f"- Max loss if stopped: ~${sz['loss']:,.0f}")
+            if sz["capped"]:
+                lines.append("- ⚠️ Capped by account size, so real risk is below your risk budget.")
+        for tname, tgt in targets + [("3R", entry + 3 * rps)]:
+            lines.append(f"- Target {tname}: ${tgt:.2f} ({(tgt / entry - 1) * 100:+.0f}%, {(tgt - entry) / rps:.1f}R)")
+        st.markdown("\n".join(lines))
+
+    if sup is None:
+        st.write("Price is below all major support levels, so there is no clean entry. "
+                 "Wait for it to reclaim the 50-day SMA.")
+    else:
+        stop = max(sup - stop_atr * atr, 0.01)
+        buy_now_ok = uptrend_ok and setup.startswith(("PULLBACK", "BREAKOUT"))
+        pullback_ok = uptrend_ok and not buy_now_ok
+        colA, colB = st.columns(2)
+        with colA:
+            scenario("Buy now", price, stop, buy_now_ok)
+        with colB:
+            scenario(f"Buy a pullback to the {sup_name}", sup, stop, pullback_ok)
+        st.caption(f"Plan risks {risk_pct:g}% of a ${account_size:,} account (${risk_budget:,.0f}) per trade. "
+                   f"Use daily closes for stops, review weekly, and avoid concentrating in one stock.")
+
+    # Fundamentals
+    if not is_crypto_sym:
+        st.subheader("Fundamentals (Yahoo data, unaudited)")
+        if any(info.get(k) is not None for k in ("trailingPE", "forwardPE", "marketCap")):
+            f1, f2c, f3, f4 = st.columns(4)
+            f1.metric("Market cap", _fmt_big(info.get("marketCap")))
+            f2c.metric("P/E (trailing / forward)", f"{_fmt_x(info.get('trailingPE'))} / {_fmt_x(info.get('forwardPE'))}")
+            f3.metric("Revenue growth (yoy)", _fmt_pct(info.get("revenueGrowth")))
+            f4.metric("Profit margin", _fmt_pct(info.get("profitMargins")))
+            if analyst_target:
+                rec = str(info.get("recommendationKey") or "n/a").replace("_", " ").title()
+                n_an = info.get("numberOfAnalystOpinions")
+                st.caption(f"Analyst consensus: {rec}" + (f" ({n_an} analysts)" if n_an else "") +
+                           f", mean target ${analyst_target:.2f} ({(analyst_target / price - 1) * 100:+.1f}% from here).")
+        else:
+            st.caption("Fundamentals aren't available for this symbol (common for ETFs and some tickers).")
+
+
 # ----------------------------------------------------------------------------
 # Ticker strip
 # ----------------------------------------------------------------------------
@@ -187,8 +566,25 @@ main_ticker = st.selectbox(
     index=0,
     format_func=lambda s: f"{s} — {SYMBOL_NAMES[s]}" if s in SYMBOL_NAMES else s,
 )
+custom = st.text_input("Or type any ticker", "", placeholder="e.g. COST, AMD, SOFI").strip().upper()
+if custom:
+    if re.fullmatch(r"[A-Z0-9.\-\^=]{1,12}", custom):
+        main_ticker = custom
+    else:
+        st.warning("That doesn't look like a valid ticker symbol, so the dropdown selection is being used.")
 yf_symbol = YF_SYMBOL.get(main_ticker, main_ticker)
 is_crypto = yf_symbol.endswith("-USD")
+
+if mode == STOCK_MODE:
+    st.sidebar.subheader("Stock settings")
+    account_size = st.sidebar.number_input("Account size ($)", 1000, 100_000_000, 25000, step=1000)
+    risk_pct = st.sidebar.number_input("Risk per trade (% of account)", 0.25, 5.0, 1.0, step=0.25)
+    stop_atr = st.sidebar.number_input("Stop distance (x daily ATR below support)", 0.5, 5.0, 2.0, step=0.5)
+    render_stock_mode(yf_symbol, account_size, risk_pct, stop_atr)
+    render_news(yf_symbol)
+    st.caption("Daily-chart rules of thumb from delayed public data. Not financial advice. "
+               "Long-term investing involves risk, including loss of principal.")
+    st.stop()
 
 data = fetch_bars(yf_symbol, interval)
 if data.empty:
@@ -529,29 +925,6 @@ st.caption("These are rule-of-thumb levels from public delayed data, not signals
 # ----------------------------------------------------------------------------
 # News / catalysts
 # ----------------------------------------------------------------------------
-st.subheader("Recent News & Catalysts")
-CATALYST_RE = re.compile(
-    r"\b(fed|fomc|rates?|inflation|cpi|ppi|tariffs?|war|geopolitic\w*|earnings|guidance|"
-    r"jobs|payrolls|unemployment|recession|stimulus)\b", re.IGNORECASE)
-
-news_items = get_news(yf_symbol)
-if news_items:
-    for item in news_items:
-        content = item.get("content") or {}
-        title = item.get("title") or content.get("title") or "No title"
-        publisher = item.get("publisher") or (content.get("provider") or {}).get("displayName", "")
-        link = item.get("link") or (content.get("clickThroughUrl") or {}).get("url") \
-            or (content.get("canonicalUrl") or {}).get("url") or ""
-        safe_title, safe_pub = html.escape(str(title)), html.escape(str(publisher))
-        if link.startswith(("http://", "https://")):
-            safe_title = f'<a href="{html.escape(link, quote=True)}" target="_blank" rel="noopener">{safe_title}</a>'
-        if CATALYST_RE.search(str(title)):
-            st.markdown(f'<div class="catalyst-alert"><strong>⚠️ {safe_title}</strong><br><small>{safe_pub}</small></div>',
-                        unsafe_allow_html=True)
-        else:
-            st.markdown(f'<div class="news-item">{safe_title} — <small>{safe_pub}</small></div>',
-                        unsafe_allow_html=True)
-else:
-    st.info("No recent news available for this ticker.")
+render_news(yf_symbol)
 
 st.caption(f"Last bar: {data.index[-1]} | Auto-refresh every {refresh_s}s | Not financial advice.")
