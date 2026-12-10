@@ -24,7 +24,8 @@ OPTIONS_MODE = "Options (0DTE / intraday)"
 STOCK_MODE = "Stocks (3+ month holds)"
 
 st.sidebar.header("Settings")
-mode = st.sidebar.radio("Mode", [OPTIONS_MODE, STOCK_MODE])
+# Mode is chosen by the radio under the page header (key="mode"); read last run's value here.
+mode = st.session_state.get("mode", OPTIONS_MODE)
 if mode == OPTIONS_MODE:
     refresh_s = st.sidebar.slider("Auto-refresh (seconds)", 15, 300, 60, step=15)
     interval = st.sidebar.selectbox("Bar interval", ["1m", "5m", "15m"], index=1)
@@ -86,6 +87,9 @@ st.markdown("""
     <div class="header-tagline">Levels • Bias • Entries • Catalysts</div>
 </div>
 """, unsafe_allow_html=True)
+
+st.radio("Mode", [OPTIONS_MODE, STOCK_MODE], key="mode", horizontal=True,
+         label_visibility="collapsed")
 
 # ----------------------------------------------------------------------------
 # Data helpers
@@ -411,6 +415,63 @@ def render_stock_mode(symbol, account_size, risk_pct, stop_atr):
     else:
         setup = "TREND INTACT – between support levels"
 
+    # Entry plan: only a buy-ready setup may enter near the current price. Everything
+    # else gets a recommended entry level (pullback zone or breakout/reclaim trigger).
+    hi60 = float(d["High"].tail(60).max())
+    min_gap = 0.25 * atr
+    buy_ready = rating == "STRONG SETUP" and setup.startswith(("PULLBACK", "BREAKOUT"))
+
+    def _below(cands):
+        return sorted([(n, v) for n, v in cands if not na(v) and v <= price - min_gap],
+                      key=lambda x: x[1], reverse=True)
+
+    def _zone(v):
+        return (v, min(v + 0.5 * atr, price))
+
+    def _entry(title, entry, anchor_level, anchor_name, kind, preferred, zone=None):
+        return {"title": title, "entry": entry, "stop": max(anchor_level - stop_atr * atr, 0.01),
+                "anchor": anchor_name, "kind": kind, "preferred": preferred, "zone": zone}
+
+    # Pullback entries use moving averages only; a fresh swing low is just where price already is.
+    entry_sup = _below([("21-day EMA", ema21), ("50-day SMA", sma50), ("200-day SMA", sma200)])
+    any_sup = _below([("21-day EMA", ema21), ("50-day SMA", sma50),
+                      ("200-day SMA", sma200), ("20-day swing low", swing_low)])
+
+    entries = []
+    if buy_ready:
+        if any_sup:
+            a_name, a_lvl = any_sup[0]
+        else:
+            a_name, a_lvl = "recent low", (swing_low if swing_low < price - min_gap else price - atr)
+        entries.append(_entry("Buy now", price, a_lvl, f"the {a_name}", "market", True))
+        if any_sup:
+            z = _zone(a_lvl)
+            entries.append(_entry(f"Better price: pullback to the {a_name}", z[1], a_lvl,
+                                  f"the {a_name}", "limit", False, z))
+        headline = "Buy-ready: the setup supports entering near the current price."
+        headline_color = "#00ff88"
+    elif uptrend_ok:
+        for i, (n, v) in enumerate(entry_sup[:2]):
+            z = _zone(v)
+            title = f"Recommended entry: pullback to the {n}" if i == 0 else f"Deeper entry: the {n}"
+            entries.append(_entry(title, z[1], v, f"the {n}", "limit", i == 0, z))
+        if entries:
+            z = entries[0]["zone"]
+            lead = "Strong trend, but not a buy" if rating == "STRONG SETUP" else "Not a buy"
+            headline = f"{lead} at ${price:.2f}. Recommended entry zone: ${z[0]:.2f}\u2013${z[1]:.2f}."
+        else:
+            headline = f"Not a buy at ${price:.2f}. No clean support nearby, so wait."
+        headline_color = "#ffaa00"
+    else:
+        if not na(sma200) and price < sma200:
+            t_name, trig = "200-day SMA", sma200
+        else:
+            t_name, trig = "60-day high", hi60
+        entries.append(_entry(f"Recommended entry: daily close above the {t_name}", trig, trig,
+                              f"the {t_name}", "trigger", True))
+        headline = f"Not a buy at ${price:.2f}. Wait for a daily close above ${trig:.2f} ({t_name})."
+        headline_color = "#ff4444"
+
     if na(sma200):
         st.caption("Less than 200 trading days of history, so the 200-day checks are skipped.")
 
@@ -423,6 +484,8 @@ def render_stock_mode(symbol, account_size, risk_pct, stop_atr):
     st.markdown(f"<h2 style='color:{rating_color}; text-align:center; margin-bottom:0;'>{rating}</h2>"
                 f"<p style='text-align:center; color:#aaa !important;'>{html.escape(setup)}</p>",
                 unsafe_allow_html=True)
+    st.markdown(f"<p style='text-align:center; color:{headline_color} !important; font-weight:600;'>"
+                f"{html.escape(headline)}</p>", unsafe_allow_html=True)
 
     # Chart
     if go is not None:
@@ -478,47 +541,70 @@ def render_stock_mode(symbol, account_size, risk_pct, stop_atr):
     # Trade plan
     st.subheader("Trade Plan (3+ month hold)")
     risk_budget = account_size * risk_pct / 100
-    supports = [("21-day EMA", ema21), ("50-day SMA", sma50), ("200-day SMA", sma200), ("20-day swing low", swing_low)]
-    cands = [(n, v) for n, v in supports if not na(v) and v <= price - 0.25 * atr]
-    sup_name, sup = max(cands, key=lambda x: x[1]) if cands else (None, None)
 
-    targets = []
+    targets_all = []
     if hi52 > price * 1.01:
-        targets.append(("52-week high", hi52))
+        targets_all.append(("52-week high", hi52))
     if analyst_target and analyst_target > price * 1.01:
-        targets.append(("Analyst mean target", analyst_target))
+        targets_all.append(("Analyst mean target", analyst_target))
 
-    def scenario(title, entry, stop, preferred):
-        tag = " ✅ preferred right now" if preferred else ""
-        st.markdown(f"**{title}{tag}**")
+    def scenario(e):
+        entry, stop = e["entry"], e["stop"]
+        st.markdown(f"**{e['title']}{' ✅' if e['preferred'] else ''}**")
         rps = entry - stop
-        lines = [f"- Entry: ~${entry:.2f}",
-                 f"- Stop: ${stop:.2f} ({stop_atr:g}x daily ATR below the {sup_name})",
+        if rps <= 0:
+            st.write("The stop would sit above the entry, so there is no valid plan here.")
+            return
+        if e["kind"] == "market":
+            entry_line = f"- Entry: ~${entry:.2f} (current price)"
+        elif e["kind"] == "trigger":
+            entry_line = (f"- Entry trigger: daily close above ${entry:.2f} "
+                          f"({(entry / price - 1) * 100:+.1f}% from now)")
+        else:
+            lo, hi = e["zone"]
+            entry_line = (f"- Buy zone: ${lo:.2f}\u2013${hi:.2f} ({(hi / price - 1) * 100:+.1f}% from now). "
+                          f"Sizing assumes the top of the zone.")
+        lines = [entry_line,
+                 f"- Stop: ${stop:.2f} ({stop_atr:g}x daily ATR below {e['anchor']})",
                  f"- Risk per share: ${rps:.2f} ({rps / entry * 100:.1f}%)"]
         sz = size_position(entry, stop, risk_budget, account_size)
         if sz:
             lines.append(f"- Size: {sz['shares']} shares (~${sz['value']:,.0f}, {sz['pct']:.0f}% of account)")
             lines.append(f"- Max loss if stopped: ~${sz['loss']:,.0f}")
             if sz["capped"]:
-                lines.append("- ⚠️ Capped by account size, so real risk is below your risk budget.")
-        for tname, tgt in targets + [("3R", entry + 3 * rps)]:
+                lines.append("- \u26a0\ufe0f Capped by account size, so real risk is below your risk budget.")
+        for tname, tgt in [x for x in targets_all if x[1] > entry * 1.01] + [("3R", entry + 3 * rps)]:
             lines.append(f"- Target {tname}: ${tgt:.2f} ({(tgt / entry - 1) * 100:+.0f}%, {(tgt - entry) / rps:.1f}R)")
         st.markdown("\n".join(lines))
 
-    if sup is None:
-        st.write("Price is below all major support levels, so there is no clean entry. "
-                 "Wait for it to reclaim the 50-day SMA.")
+    if not buy_ready:
+        notes = []
+        if setup.startswith("EXTENDED"):
+            notes.append("price is extended above its trend support")
+        elif setup.startswith("TREND INTACT"):
+            notes.append("price is mid-range, away from trend support")
+        elif uptrend_ok:
+            notes.append("the overall checklist isn't strong enough yet")
+        failed = [label for label, ok, _ in checks if ok is False]
+        msg = "Not a buy at the current price."
+        if notes:
+            msg += " " + notes[0][0].upper() + notes[0][1:] + "."
+        if failed:
+            msg += " Failed checks: " + ", ".join(failed[:5]) + "."
+        st.info(msg)
+
+    if not entries:
+        st.write(headline)
     else:
-        stop = max(sup - stop_atr * atr, 0.01)
-        buy_now_ok = uptrend_ok and setup.startswith(("PULLBACK", "BREAKOUT"))
-        pullback_ok = uptrend_ok and not buy_now_ok
-        colA, colB = st.columns(2)
-        with colA:
-            scenario("Buy now", price, stop, buy_now_ok)
-        with colB:
-            scenario(f"Buy a pullback to the {sup_name}", sup, stop, pullback_ok)
+        cols = st.columns(len(entries))
+        for col, e in zip(cols, entries):
+            with col:
+                scenario(e)
         st.caption(f"Plan risks {risk_pct:g}% of a ${account_size:,} account (${risk_budget:,.0f}) per trade. "
                    f"Use daily closes for stops, review weekly, and avoid concentrating in one stock.")
+        if not buy_ready:
+            st.caption("Set a price alert near the entry in your broker, and re-check this page before buying. "
+                       "Conditions change, and the entry level moves with the moving averages.")
 
     # Fundamentals
     if not is_crypto_sym:
