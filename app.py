@@ -59,6 +59,10 @@ st.markdown("""
     .catalyst-alert { background-color: #2a1a1a; border-left: 4px solid #ffaa00; padding: 8px 12px; margin: 6px 0; border-radius: 4px; }
     .news-item { margin: 6px 0; }
     a { color: #00ff88 !important; }
+    /* st.warning / st.info / st.error have light backgrounds, so keep their text dark */
+    div[data-testid="stAlert"] p,
+    div[data-testid="stAlert"] div,
+    div[data-testid="stAlert"] span { color: #1a1a1a !important; }
 </style>
 """, unsafe_allow_html=True)
 
