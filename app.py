@@ -72,11 +72,18 @@ st.markdown("""
 # ----------------------------------------------------------------------------
 # Data helpers
 # ----------------------------------------------------------------------------
-TICKER_MAP = {
-    "Bitcoin": "BTC-USD", "Apple": "AAPL", "Microsoft": "MSFT", "Nvidia": "NVDA",
-    "Amazon": "AMZN", "Meta": "META", "Google": "GOOGL", "Berkshire": "BRK-B",
-    "Broadcom": "AVGO", "JPMorgan": "JPM", "Tesla": "TSLA",
+# Top SPY holdings (display name -> symbol). Edit this one dict to change both
+# the scrolling strip and the dropdown.
+TOP_SPY_HOLDINGS = {
+    "Apple": "AAPL", "Microsoft": "MSFT", "Nvidia": "NVDA", "Amazon": "AMZN",
+    "Meta": "META", "Google": "GOOGL", "Berkshire": "BRK-B", "Broadcom": "AVGO",
+    "JPMorgan": "JPM", "Tesla": "TSLA",
 }
+TICKER_MAP = {"Bitcoin": "BTC-USD", **TOP_SPY_HOLDINGS}
+
+CORE_TICKERS = ["SPY", "QQQ", "IWM", "XSP", "STRL", "BTBT", "BTC-USD"]
+SYMBOL_NAMES = {sym: name for name, sym in TOP_SPY_HOLDINGS.items()}
+DROPDOWN_OPTIONS = CORE_TICKERS + list(TOP_SPY_HOLDINGS.values())
 
 # Yahoo uses a caret for index symbols
 YF_SYMBOL = {"XSP": "^XSP"}
@@ -165,8 +172,12 @@ st.markdown(f'<div class="ticker-wrapper"><div class="ticker-bar">{ticker_conten
 # ----------------------------------------------------------------------------
 # Main ticker + data
 # ----------------------------------------------------------------------------
-main_ticker = st.selectbox("Select Ticker for Levels",
-                           ["SPY", "QQQ", "IWM", "XSP", "STRL", "BTBT", "BTC-USD"], index=0)
+main_ticker = st.selectbox(
+    "Select Ticker for Levels",
+    DROPDOWN_OPTIONS,
+    index=0,
+    format_func=lambda s: f"{s} — {SYMBOL_NAMES[s]}" if s in SYMBOL_NAMES else s,
+)
 yf_symbol = YF_SYMBOL.get(main_ticker, main_ticker)
 is_crypto = yf_symbol.endswith("-USD")
 
